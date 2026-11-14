@@ -36,6 +36,7 @@
 13. [Related work](#13-related-work)
 14. [Contributing](#14-contributing)
 15. [Acknowledgements](#15-acknowledgements)
+16. [Future work](#16-future-work)
 
 ---
 
@@ -48,7 +49,7 @@ We classify chest X-rays into **COVID-19**, **Non-COVID pneumonia** and **Normal
 | # | Objective | Status |
 |---|---|---|
 | O1 | Build a clean, reproducible data pipeline for COVID-QU-Ex | Done |
-| O2 | Train and compare modern classifiers (ConvNeXt, MaxViT, a light 2023-2024 model) | In progress |
+| O2 | Train and compare modern classifiers (ConvNeXt, MaxViT, a light 2023-2024 model) | In progress - 3 models x 3 seeds scripted, runs pending |
 | O3 | Train lung and infection segmentation models | Planned |
 | O4 | Compare several explanation methods (Grad-CAM, Score-CAM, others) on the same model | Planned |
 | O5 | Quantify explanations: fraction of heatmap energy inside the lung mask, and overlap with the infection mask (COVID-19 only) | Planned |
@@ -76,7 +77,7 @@ flowchart LR
 | Stage | What it does | Status |
 |---|---|---|
 | Preprocessing | Resize to 224x224, 3 channels, ImageNet normalization, light augmentation (training only) | Implemented |
-| Classifier | Predicts COVID-19 / Non-COVID / Normal with a confidence value | Implemented (ConvNeXt-Tiny); more models planned |
+| Classifier | Predicts COVID-19 / Non-COVID / Normal with a confidence value | Implemented (ConvNeXt-Tiny, 1 seed); MaxViT/MobileNetV4 runs scripted, pending |
 | Lung segmentation | Draws the lung area on the X-ray | Planned |
 | Infection segmentation | Marks infected regions and reports the share of lung affected (reliable for COVID-19 only) | Planned |
 | Explanation | Heatmaps showing where the classifier looked | Planned |
@@ -135,6 +136,8 @@ LungMask-XAI-CXR/
 ├── README.md
 ├── requirements.txt
 ├── .gitignore
+├── dataset.py               preprocessing + CXRDataset
+├── train_classifier.py      Phase 1 training, metrics and results table
 ├── app/                     web app (planned, empty for now)
 ├── models/                  trained weights (not tracked, see section 10)
 ├── outputs/                 figures and result files
@@ -148,8 +151,7 @@ LungMask-XAI-CXR/
     ├── make_manifest.py
     ├── check_preprocessing_need.py
     ├── clean_data.py
-    ├── dataset.py
-    └── train_classifier.py
+    └── dataset.py           identical copy of the root dataset.py
 ```
 
 ## 6. File reference (what each file does)
@@ -197,13 +199,17 @@ The PyTorch `Dataset` (`CXRDataset`) and the whole preprocessing pipeline (see s
 - **Output:** tensors; `outputs/preprocess_check.png` (self-test)
 - **Run:** `python src/dataset.py`
 
-#### `train_classifier.py`
-Trains and evaluates a classifier on Kaggle and finds the dataset paths automatically. It uses a pretrained model from `timm`, AdamW, a cosine learning-rate schedule, mixed precision, label smoothing 0.1 and early stopping on validation accuracy, then evaluates **once** on the test split.
-- **Options (top of the file):** `MODEL`, `BATCH`, `EPOCHS`, `LR`, `USE_CLAHE`, `TRAIN_FRACTION`, `FREEZE_BACKBONE`
-- **Output:** `best_<TAG>.pt`, `history_<TAG>.csv`, `results_<TAG>.json`, `curves_<TAG>.png`
+#### `train_classifier.py` (Phase 1)
+Trains and evaluates one or more `timm` classifiers on Kaggle and finds the dataset paths automatically. It loops over models and seeds, uses AdamW, a cosine learning-rate schedule, mixed precision, label smoothing 0.1 and early stopping on validation accuracy, then evaluates **once** on the test split.
+- **Models (default):** `convnext_tiny`, `maxvit_tiny_tf_224`, `mobilenetv4_conv_small`
+- **Seeds (default):** `42, 123, 2024` (3 seeds per model; the results table reports mean +/- std)
+- **Fine-tuning mode:** `FREEZE_MODE = none` (full fine-tuning), `head` (classifier only), or `gradual` (head -> last stage(s) -> all, at a lower LR)
+- **Options (top of the file or environment variables):** `MODELS`, `SEEDS`, `BATCH`, `EPOCHS`, `LR`, `USE_CLAHE`, `TRAIN_FRACTION`, `FREEZE_MODE`, `FREEZE_EPOCHS`, `GRADUAL_EPOCHS`, `GRADUAL_STAGES`, `PATIENCE`
+- **Per-run output:** `best_<TAG>.pt`, `history_<TAG>.csv`, `results_<TAG>.json` (per-class precision/recall/F1, confusion matrix, macro AUC, parameter count, inference time per image, checkpoint path), `curves_<TAG>.png`
+- **Aggregate output:** `outputs/results_classifiers_runs.csv` (one row per model/seed) and `outputs/results_classifiers.csv` (mean +/- std over seeds)
 - **Run:** see section 9
 
-`<TAG>` is built from the settings, for example `convnext_tiny_frac1.0` or `mobilenetv4_conv_small_frac0.05_frozen`, so runs never overwrite each other.
+`<TAG>` is built from the settings, for example `convnext_tiny_seed42_frac1.0_none`, so runs never overwrite each other. The test split is touched only once per run, after the best validation epoch is selected. The JSON also stores the two specific error counts (`Normal -> Non-COVID` and `Non-COVID -> Normal`) because that is where most mistakes occur.
 
 ### Other files
 
@@ -217,6 +223,8 @@ Trains and evaluates a classifier on Kaggle and finds the dataset paths automati
 | `outputs/preprocessing_check.png` | Random X-rays per class used to inspect image quality. |
 | `outputs/preprocessing_check_hist.png` | Brightness and noise histograms per class. |
 | `outputs/preprocess_check.png` | Original vs. CLAHE vs. augmented examples (made by `python src/dataset.py`). |
+| `outputs/results_classifiers.csv` | Phase 1 summary table: mean +/- std over seeds, per-class F1, parameters, inference time, Normal/Non-COVID errors. |
+| `outputs/results_classifiers_runs.csv` | One row per model/seed run, including the checkpoint path. |
 
 ## 7. Data preparation and preprocessing
 
@@ -254,7 +262,7 @@ Measured on 300 training images per class:
 ## 8. Installation and local setup
 
 ```bash
-git clone https://github.com/bushradev01/LungMask-XAI-CXR.git
+git clone https://github.com/AnaraHayat/LungMask-XAI-CXR.git
 cd LungMask-XAI-CXR
 ```
 
@@ -289,7 +297,7 @@ pip install -r requirements.txt
 
 No local GPU is needed. Training uses a free Kaggle GPU.
 
-1. Create a private Kaggle dataset named `dl-code` containing `src/dataset.py`, `src/train_classifier.py` and `data/manifest_clean.csv`.
+1. Create a private Kaggle dataset (for example `dl-code`) containing `dataset.py`, `train_classifier.py` and `manifest_clean.csv` (a `data/` folder is fine too; the script searches for the files).
 2. Open the COVID-QU-Ex dataset page, click **New Notebook**, then **Add Input** and add `dl-code`.
 3. Notebook settings: Accelerator **GPU T4 x2**, Internet **On** (pretrained weights are downloaded; Kaggle requires phone verification for this).
 4. Run three cells:
@@ -307,23 +315,36 @@ No local GPU is needed. Training uses a free Kaggle GPU.
    ```
    %run "PATH_PRINTED_ABOVE"
    ```
-5. For a background run use **Save Version -> Save & Run All (Commit)**. Read the TEST RESULTS block in the Logs tab and download files from the Output tab.
+5. Optional: set environment variables in a cell **before** `%run` to choose a subset without editing the file:
+   ```python
+   import os
+   os.environ["MODELS"] = "convnext_tiny"     # comma-separated timm names
+   os.environ["SEEDS"] = "42"                 # default: 42,123,2024
+   os.environ["FREEZE_MODE"] = "gradual"      # none | head | gradual
+   ```
+   The default run trains 3 models x 3 seeds in one session and writes the aggregate table automatically.
+6. For a background run use **Save Version -> Save & Run All (Commit)**. Read the TEST RESULTS block in the Logs tab and download files from the Output tab. The main files are `outputs/results_classifiers.csv` (mean +/- std over seeds) and `outputs/results_classifiers_runs.csv` (one row per seed).
+7. To rebuild the summary table without retraining (for example after downloading JSON files from several sessions), set `AGGREGATE_ONLY=1` before `%run`. The script then reads `outputs/results_*.json` and rewrites the two CSV tables.
 
-Suggested settings at the top of `train_classifier.py`:
+Settings (top of the file or environment variables):
 
-| Run | `MODEL` | `BATCH` | Other |
+| Run | `MODELS` | `BATCH` | Other |
 |---|---|---|---|
+| Phase 1 comparison | all three | 64 / 32 / 96 | `SEEDS=42,123,2024`, `FREEZE_MODE=none` |
 | ConvNeXt-Tiny (2022) | `convnext_tiny` | 64 | defaults |
 | MaxViT-Tiny (2022) | `maxvit_tiny_tf_224` | 32 | defaults |
-| MobileNetV4 (2024) | `mobilenetv4_conv_small` | 128 | `LR = 5e-4` |
+| MobileNetV4 (2024) | `mobilenetv4_conv_small` | 96 | defaults |
 | Limited data | any | 16 / 32 / 64 | `TRAIN_FRACTION` = 0.01 / 0.05 / 0.10, more epochs |
-| Frozen backbone | any | 64 | `FREEZE_BACKBONE = True`, `LR = 1e-3` |
+| Frozen backbone | any | 64 | `FREEZE_MODE=head`, `LR=1e-3` |
+| Gradual unfreeze | any | 64 | `FREEZE_MODE=gradual`, `FREEZE_EPOCHS=2`, `GRADUAL_EPOCHS=2` |
 
-Protocol: the validation split selects the best epoch; the test split is evaluated once at the end and never used for tuning.
+Protocol: the validation split selects the best epoch; the test split is evaluated once at the end and never used for tuning. Every trained result reported in the README must come from 3 seeds and be shown as mean +/- std.
 
 ## 10. Results
 
-### Classification on the official test split (6,788 images)
+### Preliminary single-seed result (ConvNeXt-Tiny, seed 42)
+
+> This is the original one-seed run. It is kept for reference only. Phase 1 reruns all three models with seeds 42, 123 and 2024; the 3-seed table (mean +/- std) will replace this one when those Kaggle runs finish.
 
 | Model | Year | Train images | Accuracy | Macro F1 | Macro AUC |
 |---|---|---|---|---|---|
@@ -349,16 +370,19 @@ Confusion matrix (rows = true class, columns = predicted; order COVID-19, Non-CO
 
 Most errors are between Non-COVID and Normal. The two reference papers report about 97% on this dataset, so this level is expected.
 
+The Phase 1 script writes `outputs/results_classifiers.csv` with mean +/- std over seeds, per-class F1, parameter count, inference time and the two Normal/Non-COVID error counts. No 3-seed numbers are reported yet; the table above is a single seed.
+
 **Model weights** are too large for git (over 100 MB). They are shared through a GitHub Release or a Drive link; ask the repository owner.
 
 ## 11. Project status and roadmap
 
 - [x] Dataset study, restructuring and cleaning
 - [x] Preprocessing and augmentation (`dataset.py`)
-- [x] Classifier 1: ConvNeXt-Tiny (96.61%)
-- [ ] Classifier 2: MaxViT-Tiny
-- [ ] Classifier 3: light 2023-2024 model (MobileNetV4)
-- [ ] Limited-data runs and frozen-backbone run (accuracy vs. training-set size)
+- [x] Phase 1 training script: 3 models, 3 seeds, per-class metrics, parameters, inference time, results CSV
+- [x] Classifier 1: ConvNeXt-Tiny, seed 42 (96.61%, preliminary single-seed result)
+- [ ] Phase 1 runs: ConvNeXt-Tiny, MaxViT-Tiny, MobileNetV4 (3 seeds each)
+- [ ] Fine-tuning ablations: frozen backbone and gradual unfreezing
+- [ ] Limited-data runs (accuracy vs. training-set size)
 - [ ] Ablations: CLAHE on/off; lung-masked images (background removed)
 - [ ] Lung segmentation model (`lung_seg`)
 - [ ] Infection segmentation model (`infection_seg`, COVID-19 masks only)
@@ -373,7 +397,9 @@ Most errors are between Non-COVID and Normal. The two reference papers report ab
 - Infection masks exist only for COVID-19, so infection-overlap evaluation covers COVID-19 only.
 - Non-COVID is a mixed class (viral and bacterial pneumonia).
 - The data pools several sources; brightness differences between classes suggest possible source shortcuts.
-- All results come from a single dataset and a single run per setting; no external test set yet.
+- **Results come from one dataset (COVID-QU-Ex) unless the external ChestX-ray14 check is completed.** The official test split is from the same distribution, so it is not an external validation.
+- Any result from a single run is preliminary. Reported trained results should be the mean +/- std over 3 seeds; the 3-seed Phase 1 table is still pending.
+- **This is a research and coursework project, not a medical device.** It must not be used for diagnosis or treatment decisions.
 
 ## 13. Related work
 
@@ -397,3 +423,19 @@ Please do not commit data, `venv/` or model weights. Report new results by addin
 ## 15. Acknowledgements
 
 Dataset by the COVID-QU-Ex authors (Qatar University and University of Dhaka). Models are loaded through the `timm` library with ImageNet-pretrained weights.
+
+## 16. Future work
+
+Planned within this project:
+
+1. **External validation on a second source.** Normal vs. Pneumonia on ChestX-ray14 (it has no COVID class, so this is a generalization check only), and a second COVID source if one is found and checked for overlap with COVID-QU-Ex.
+2. **More explanation methods** compared with the same lung-mask metrics (Grad-CAM, Grad-CAM++, Score-CAM, and others if time allows).
+3. **Lung-aware training** (masked or cropped input, heatmap-outside-lung penalty) compared against the baseline.
+4. **Efficiency.** Report parameters and inference time for every model, and try a small student model via knowledge distillation (as in Mir & Rizvi 2025) if time allows.
+5. **Web app.** Upload an X-ray and get prediction, lung mask, infection mask, heatmap and a reliability warning.
+
+Outside this project (ideas for later only):
+
+- Medical foundation models and multimodal self-supervised models (future work in Fu et al. 2025).
+- Hospital pilot studies, regulatory alignment (e.g. FDA) and PACS integration (future work in Mir & Rizvi 2025).
+- Edge deployment with very low latency.
