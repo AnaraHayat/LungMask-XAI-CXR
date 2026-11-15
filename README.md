@@ -8,7 +8,7 @@
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![PyTorch](https://img.shields.io/badge/PyTorch-timm-red)
 ![Dataset](https://img.shields.io/badge/dataset-COVID--QU--Ex-informational)
-![Best accuracy](https://img.shields.io/badge/best%20test%20accuracy-96.61%25-brightgreen)
+![Best accuracy](https://img.shields.io/badge/best%20mean%20test%20accuracy-96.62%25-brightgreen)
 
 [Abstract](#1-abstract) &nbsp;·&nbsp; [System](#3-system-overview) &nbsp;·&nbsp; [Dataset](#4-dataset) &nbsp;·&nbsp; [File reference](#6-file-reference-what-each-file-does) &nbsp;·&nbsp; [Setup](#8-installation-and-local-setup) &nbsp;·&nbsp; [Results](#10-results) &nbsp;·&nbsp; [Roadmap](#11-project-status-and-roadmap)
 
@@ -49,7 +49,7 @@ We classify chest X-rays into **COVID-19**, **Non-COVID pneumonia** and **Normal
 | # | Objective | Status |
 |---|---|---|
 | O1 | Build a clean, reproducible data pipeline for COVID-QU-Ex | Done |
-| O2 | Train and compare modern classifiers (ResNet50, DenseNet201, MaxViT, MobileNetV2) | In progress - 4 models x 3 seeds scripted, runs pending |
+| O2 | Train and compare modern classifiers (ResNet50, DenseNet201, MaxViT, MobileNetV2) | Done - 4 models x 3 seeds; best mean 96.62% (MaxViT-Tiny) |
 | O3 | Train lung and infection segmentation models | Planned |
 | O4 | Compare several explanation methods (Grad-CAM, Score-CAM, others) on the same model | Planned |
 | O5 | Quantify explanations: fraction of heatmap energy inside the lung mask, and overlap with the infection mask (COVID-19 only) | Planned |
@@ -77,7 +77,7 @@ flowchart LR
 | Stage | What it does | Status |
 |---|---|---|
 | Preprocessing | Resize to 224x224, 3 channels, ImageNet normalization, light augmentation (training only) | Implemented |
-| Classifier | Predicts COVID-19 / Non-COVID / Normal with a confidence value | Implemented (ConvNeXt-Tiny, 1 seed); ResNet50/DenseNet201/MaxViT/MobileNetV2 comparison scripted, pending |
+| Classifier | Predicts COVID-19 / Non-COVID / Normal with a confidence value | Implemented and compared (ResNet50, DenseNet201, MaxViT, MobileNetV2; 3 seeds each) |
 | Lung segmentation | Draws the lung area on the X-ray | Planned |
 | Infection segmentation | Marks infected regions and reports the share of lung affected (reliable for COVID-19 only) | Planned |
 | Explanation | Heatmaps showing where the classifier looked | Planned |
@@ -365,44 +365,60 @@ Protocol: the validation split selects the best epoch; the test split is evaluat
 
 ## 10. Results
 
-### Preliminary single-seed result (ConvNeXt-Tiny, seed 42)
+### Classifier comparison on the official test split (6,788 images, 3 seeds)
 
-> This is the original one-seed run, kept as a reference. The Phase 1 comparison trains ResNet50, DenseNet201, MaxViT-Tiny and MobileNetV2 with seeds 42, 123 and 2024; its 3-seed mean +/- std table will be added when those Kaggle runs finish.
+All runs use the official split (21,715 train / 5,417 validation / 6,788 test images), input 224x224, full fine-tuning, AdamW (learning rate 1e-4, weight decay 0.05), cosine schedule, label smoothing 0.1, mixed precision and early stopping on validation accuracy (patience 3). CLAHE is off (`USE_CLAHE=0`, the default) in this comparison; the on/off ablation is still planned. The validation split selects the best epoch; the test split is evaluated once per run and never used for tuning. Values are mean +/- std over seeds 42, 123 and 2024.
 
-| Model | Year | Train images | Accuracy | Macro F1 | Macro AUC |
-|---|---|---|---|---|---|
-| ConvNeXt-Tiny (ImageNet pretrained, full fine-tuning) | 2022 | 21,715 | **96.61%** | 0.9656 | 0.9956 |
+| Model | Year | Params (M) | Accuracy | Macro F1 | Macro AUC | Inference (ms/img) |
+|---|---|---|---|---|---|---|
+| MaxViT-Tiny | 2022 | 30.41 | **0.9662 +/- 0.0007** | 0.9655 +/- 0.0007 | **0.9955 +/- 0.0009** | 7.26 |
+| DenseNet201 | 2017 | 18.10 | 0.9661 +/- 0.0009 | 0.9655 +/- 0.0010 | 0.9946 +/- 0.0012 | 5.37 |
+| ResNet50 | 2016 | 23.51 | 0.9516 +/- 0.0019 | 0.9509 +/- 0.0020 | 0.9930 +/- 0.0002 | 3.51 |
+| MobileNetV2 | 2018 | 2.23 | 0.9306 +/- 0.0008 | 0.9297 +/- 0.0009 | 0.9881 +/- 0.0004 | 0.95 |
 
-Training setup of the ConvNeXt-Tiny run: input 224x224, batch 64, up to 10 epochs with early stopping (patience 3), AdamW (learning rate 1e-4, weight decay 0.05), cosine schedule, label smoothing 0.1, mixed precision, seed 42, one Kaggle T4 GPU (about 30 minutes).
+MaxViT-Tiny and DenseNet201 are statistically tied: the accuracy difference is under 0.005 percentage points, far below the seed-to-seed variation. MobileNetV2 is about 13.6x smaller and 7.6x faster than MaxViT-Tiny, at about 3.6 accuracy points lower. ResNet50 sits between them.
 
-| Class | Precision | Recall | F1 | Support |
+**Choice for later phases.** A reasonable default for the explanation phases is DenseNet201: it matches MaxViT-Tiny within noise, has about 40% fewer parameters (18.10M vs 30.41M) and is about 26% faster per image (5.37 vs 7.26 ms). MaxViT-Tiny remains the accuracy leader by a negligible margin and can be used as a second check.
+
+### Per-class metrics (mean +/- std over 3 seeds)
+
+| Model | Class | Precision | Recall | F1 |
 |---|---|---|---|---|
-| COVID-19 | 0.9945 | 0.9775 | 0.9859 | 2,395 |
-| Non-COVID | 0.9567 | 0.9605 | 0.9586 | 2,253 |
-| Normal | 0.9452 | 0.9593 | 0.9522 | 2,140 |
+| MaxViT-Tiny | COVID-19 | 0.9921 +/- 0.0058 | 0.9809 +/- 0.0046 | 0.9865 +/- 0.0012 |
+| MaxViT-Tiny | Non-COVID | 0.9560 +/- 0.0063 | 0.9620 +/- 0.0107 | 0.9589 +/- 0.0022 |
+| MaxViT-Tiny | Normal | 0.9485 +/- 0.0059 | 0.9540 +/- 0.0068 | 0.9512 +/- 0.0016 |
+| DenseNet201 | COVID-19 | 0.9927 +/- 0.0019 | 0.9815 +/- 0.0036 | 0.9871 +/- 0.0008 |
+| DenseNet201 | Non-COVID | 0.9559 +/- 0.0043 | 0.9606 +/- 0.0065 | 0.9582 +/- 0.0011 |
+| DenseNet201 | Normal | 0.9478 +/- 0.0065 | 0.9547 +/- 0.0026 | 0.9512 +/- 0.0024 |
+| ResNet50 | COVID-19 | 0.9703 +/- 0.0035 | 0.9768 +/- 0.0032 | 0.9735 +/- 0.0002 |
+| ResNet50 | Non-COVID | 0.9577 +/- 0.0019 | 0.9256 +/- 0.0059 | 0.9414 +/- 0.0028 |
+| ResNet50 | Normal | 0.9250 +/- 0.0047 | 0.9508 +/- 0.0014 | 0.9377 +/- 0.0029 |
+| MobileNetV2 | COVID-19 | 0.9616 +/- 0.0024 | 0.9571 +/- 0.0059 | 0.9593 +/- 0.0017 |
+| MobileNetV2 | Non-COVID | 0.9394 +/- 0.0059 | 0.8955 +/- 0.0031 | 0.9169 +/- 0.0034 |
+| MobileNetV2 | Normal | 0.8896 +/- 0.0072 | 0.9377 +/- 0.0058 | 0.9130 +/- 0.0020 |
 
-Confusion matrix (rows = true class, columns = predicted; order COVID-19, Non-COVID, Normal):
+### Normal vs Non-COVID confusion (mean +/- std over 3 seeds)
+
+| Model | Normal -> Non-COVID | Non-COVID -> Normal | Total |
+|---|---|---|---|
+| MaxViT-Tiny | 91.0 +/- 14.0 | 74.3 +/- 13.3 | 165.3 |
+| DenseNet201 | 89.0 +/- 5.3 | 79.3 +/- 13.3 | 168.3 |
+| ResNet50 | 74.3 +/- 8.0 | 127.0 +/- 4.4 | 201.3 |
+| MobileNetV2 | 102.3 +/- 12.7 | 174.7 +/- 9.7 | 277.0 |
+
+The Normal <-> Non-COVID pair is the dominant error for every model. MobileNetV2 makes the most Non-COVID -> Normal mistakes (174.7 on average), while ResNet50 makes noticeably more Non-COVID -> Normal errors than Normal -> Non-COVID errors.
+
+F1 and recall are taken from `outputs/results_classifiers.csv`; precision is computed from the per-run test blocks printed in the log. All values are rounded to 4 decimal places. `outputs/results_classifiers_runs.csv` has one row per seed, and each `results_<TAG>.json` stores the full per-run metrics (including precision).
+
+### Earlier ConvNeXt-Tiny baseline (single seed, not part of the comparison)
+
+An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 and 0.9956 macro AUC. It was not rerun with 3 seeds, so it is not part of the table above. Its confusion matrix was:
 
 ```
 [[2341   20   34]
  [   4 2164   85]
  [   9   78 2053]]
 ```
-
-Most errors are between Non-COVID and Normal. The two reference papers report about 97% on this dataset, so this level is expected.
-
-The Phase 1 script writes `outputs/results_classifiers.csv` with mean +/- std over seeds, per-class F1, parameter count, inference time and the two Normal/Non-COVID error counts. No 3-seed numbers are reported yet; the table above is a single seed.
-
-### Phase 1 comparison (4 models x 3 seeds) - pending
-
-| Model | Year | Train images | Accuracy | Macro F1 | Macro AUC |
-|---|---|---|---|---|---|
-| ResNet50 | 2016 | 21,715 | pending | - | - |
-| DenseNet201 | 2017 | 21,715 | pending | - | - |
-| MaxViT-Tiny | 2022 | 21,715 | pending | - | - |
-| MobileNetV2 | 2018 | 21,715 | pending | - | - |
-
-No numbers are reported until the 3-seed runs finish. The script writes the mean +/- std table to `outputs/results_classifiers.csv`.
 
 **Model weights** are too large for git (over 100 MB). They are shared through a GitHub Release or a Drive link; ask the repository owner.
 
@@ -412,7 +428,7 @@ No numbers are reported until the 3-seed runs finish. The script writes the mean
 - [x] Preprocessing and augmentation (`dataset.py`)
 - [x] Phase 1 training script: 4 models, 3 seeds, per-class metrics, parameters, inference time, results CSV
 - [x] Earlier baseline: ConvNeXt-Tiny, seed 42 (96.61%, preliminary single-seed result)
-- [ ] Phase 1 runs: ResNet50, DenseNet201, MaxViT-Tiny, MobileNetV2 (3 seeds each)
+- [x] Phase 1 runs: ResNet50, DenseNet201, MaxViT-Tiny, MobileNetV2 (3 seeds each; best mean 96.62%)
 - [ ] Fine-tuning ablations: frozen backbone and gradual unfreezing
 - [ ] Limited-data runs (accuracy vs. training-set size)
 - [ ] Ablations: CLAHE on/off; lung-masked images (background removed)
@@ -430,7 +446,7 @@ No numbers are reported until the 3-seed runs finish. The script writes the mean
 - Non-COVID is a mixed class (viral and bacterial pneumonia).
 - The data pools several sources; brightness differences between classes suggest possible source shortcuts.
 - **Results come from one dataset (COVID-QU-Ex) unless the external ChestX-ray14 check is completed.** The official test split is from the same distribution, so it is not an external validation.
-- Any result from a single run is preliminary. Reported trained results should be the mean +/- std over 3 seeds; the 3-seed Phase 1 table is still pending.
+- Any result from a single run is preliminary. The Phase 1 comparison is reported as the mean +/- std over 3 seeds; the earlier ConvNeXt-Tiny baseline is still a single-seed result.
 - **This is a research and coursework project, not a medical device.** It must not be used for diagnosis or treatment decisions.
 
 ## 13. Related work
