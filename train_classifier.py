@@ -3,6 +3,11 @@
 What this script does
 ---------------------
 * Trains one or more timm models with one or more random seeds.
+  The default comparison is ResNet50, DenseNet201, MaxViT-Tiny and
+  MobileNetV2, with 3 seeds each.
+* Uses the existing preprocessing on the fly (dataset.py): optional CLAHE,
+  grayscale to RGB, resize to 224, train-only augmentation, ImageNet
+  normalization. No preprocessed copy of the images is written to disk.
 * Saves, for every run, a JSON with per-class precision/recall/F1, the
   confusion matrix, macro AUC, parameter count, inference time per image and
   the path of the best checkpoint.
@@ -50,11 +55,12 @@ from torch.utils.data import DataLoader
 
 # ======================= CONFIG (edit here) =======================
 MODELS = [m.strip() for m in os.environ.get(
-    "MODELS", "convnext_tiny,maxvit_tiny_tf_224,mobilenetv4_conv_small").split(",") if m.strip()]
+    "MODELS", "resnet50,densenet201,maxvit_tiny_tf_224,mobilenetv2_100").split(",") if m.strip()]
 SEEDS = [int(s) for s in os.environ.get("SEEDS", "42,123,2024").split(",") if s.strip()]
 
 # batch size per model (T4 16 GB); override all with BATCH=<int>
-BATCH_BY_MODEL = {"convnext_tiny": 64, "maxvit_tiny_tf_224": 32, "mobilenetv4_conv_small": 96}
+BATCH_BY_MODEL = {"resnet50": 64, "densenet201": 32, "maxvit_tiny_tf_224": 32,
+                  "mobilenetv2_100": 128}
 BATCH = int(os.environ.get("BATCH", "0")) or None
 
 EPOCHS = int(os.environ.get("EPOCHS", "10"))

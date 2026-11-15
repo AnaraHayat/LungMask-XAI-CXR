@@ -42,14 +42,14 @@
 
 ## 1. Abstract
 
-We classify chest X-rays into **COVID-19**, **Non-COVID pneumonia** and **Normal** using modern (2022 and later) pretrained architectures, and we go beyond accuracy: we test whether the model actually looks at the lungs. The COVID-QU-Ex dataset ships ground-truth lung masks (and infection masks for part of the data), which lets us **measure** how much of an explanation heatmap lies inside the lungs, instead of judging heatmaps by eye. The long-term goal is a usable tool in which a user uploads an X-ray and receives a prediction, the lung outline, the infected regions and a heatmap, together with a reliability check.
+We classify chest X-rays into **COVID-19**, **Non-COVID pneumonia** and **Normal** using well-known ImageNet-pretrained architectures (ResNet50, DenseNet201, MaxViT and MobileNetV2, plus an earlier ConvNeXt-Tiny baseline), and we go beyond accuracy: we test whether the model actually looks at the lungs. The COVID-QU-Ex dataset ships ground-truth lung masks (and infection masks for part of the data), which lets us **measure** how much of an explanation heatmap lies inside the lungs, instead of judging heatmaps by eye. The long-term goal is a usable tool in which a user uploads an X-ray and receives a prediction, the lung outline, the infected regions and a heatmap, together with a reliability check.
 
 ## 2. Objectives and contributions
 
 | # | Objective | Status |
 |---|---|---|
 | O1 | Build a clean, reproducible data pipeline for COVID-QU-Ex | Done |
-| O2 | Train and compare modern classifiers (ConvNeXt, MaxViT, a light 2023-2024 model) | In progress - 3 models x 3 seeds scripted, runs pending |
+| O2 | Train and compare modern classifiers (ResNet50, DenseNet201, MaxViT, MobileNetV2) | In progress - 4 models x 3 seeds scripted, runs pending |
 | O3 | Train lung and infection segmentation models | Planned |
 | O4 | Compare several explanation methods (Grad-CAM, Score-CAM, others) on the same model | Planned |
 | O5 | Quantify explanations: fraction of heatmap energy inside the lung mask, and overlap with the infection mask (COVID-19 only) | Planned |
@@ -77,7 +77,7 @@ flowchart LR
 | Stage | What it does | Status |
 |---|---|---|
 | Preprocessing | Resize to 224x224, 3 channels, ImageNet normalization, light augmentation (training only) | Implemented |
-| Classifier | Predicts COVID-19 / Non-COVID / Normal with a confidence value | Implemented (ConvNeXt-Tiny, 1 seed); MaxViT/MobileNetV4 runs scripted, pending |
+| Classifier | Predicts COVID-19 / Non-COVID / Normal with a confidence value | Implemented (ConvNeXt-Tiny, 1 seed); ResNet50/DenseNet201/MaxViT/MobileNetV2 comparison scripted, pending |
 | Lung segmentation | Draws the lung area on the X-ray | Planned |
 | Infection segmentation | Marks infected regions and reports the share of lung affected (reliable for COVID-19 only) | Planned |
 | Explanation | Heatmaps showing where the classifier looked | Planned |
@@ -201,7 +201,7 @@ The PyTorch `Dataset` (`CXRDataset`) and the whole preprocessing pipeline (see s
 
 #### `train_classifier.py` (Phase 1)
 Trains and evaluates one or more `timm` classifiers on Kaggle and finds the dataset paths automatically. It loops over models and seeds, uses AdamW, a cosine learning-rate schedule, mixed precision, label smoothing 0.1 and early stopping on validation accuracy, then evaluates **once** on the test split.
-- **Models (default):** `convnext_tiny`, `maxvit_tiny_tf_224`, `mobilenetv4_conv_small`
+- **Models (default):** `resnet50`, `densenet201`, `maxvit_tiny_tf_224`, `mobilenetv2_100`
 - **Seeds (default):** `42, 123, 2024` (3 seeds per model; the results table reports mean +/- std)
 - **Fine-tuning mode:** `FREEZE_MODE = none` (full fine-tuning), `head` (classifier only), or `gradual` (head -> last stage(s) -> all, at a lower LR)
 - **Options (top of the file or environment variables):** `MODELS`, `SEEDS`, `BATCH`, `EPOCHS`, `LR`, `USE_CLAHE`, `TRAIN_FRACTION`, `FREEZE_MODE`, `FREEZE_EPOCHS`, `GRADUAL_EPOCHS`, `GRADUAL_STAGES`, `PATIENCE`
@@ -322,7 +322,7 @@ No local GPU is needed. Training uses a free Kaggle GPU.
    os.environ["SEEDS"] = "42"                 # default: 42,123,2024
    os.environ["FREEZE_MODE"] = "gradual"      # none | head | gradual
    ```
-   The default run trains 3 models x 3 seeds in one session and writes the aggregate table automatically.
+   The default run trains 4 models x 3 seeds in one session and writes the aggregate table automatically.
 6. For a background run use **Save Version -> Save & Run All (Commit)**. Read the TEST RESULTS block in the Logs tab and download files from the Output tab. The main files are `outputs/results_classifiers.csv` (mean +/- std over seeds) and `outputs/results_classifiers_runs.csv` (one row per seed).
 7. To rebuild the summary table without retraining (for example after downloading JSON files from several sessions), set `AGGREGATE_ONLY=1` before `%run`. The script then reads `outputs/results_*.json` and rewrites the two CSV tables.
 
@@ -330,10 +330,11 @@ Settings (top of the file or environment variables):
 
 | Run | `MODELS` | `BATCH` | Other |
 |---|---|---|---|
-| Phase 1 comparison | all three | 64 / 32 / 96 | `SEEDS=42,123,2024`, `FREEZE_MODE=none` |
-| ConvNeXt-Tiny (2022) | `convnext_tiny` | 64 | defaults |
+| Phase 1 comparison | all four | 64 / 32 / 32 / 128 | `SEEDS=42,123,2024`, `FREEZE_MODE=none` |
+| ResNet50 (2016) | `resnet50` | 64 | defaults |
+| DenseNet201 (2017) | `densenet201` | 32 | defaults |
 | MaxViT-Tiny (2022) | `maxvit_tiny_tf_224` | 32 | defaults |
-| MobileNetV4 (2024) | `mobilenetv4_conv_small` | 96 | defaults |
+| MobileNetV2 (2018) | `mobilenetv2_100` | 128 | defaults |
 | Limited data | any | 16 / 32 / 64 | `TRAIN_FRACTION` = 0.01 / 0.05 / 0.10, more epochs |
 | Frozen backbone | any | 64 | `FREEZE_MODE=head`, `LR=1e-3` |
 | Gradual unfreeze | any | 64 | `FREEZE_MODE=gradual`, `FREEZE_EPOCHS=2`, `GRADUAL_EPOCHS=2` |
@@ -344,13 +345,11 @@ Protocol: the validation split selects the best epoch; the test split is evaluat
 
 ### Preliminary single-seed result (ConvNeXt-Tiny, seed 42)
 
-> This is the original one-seed run. It is kept for reference only. Phase 1 reruns all three models with seeds 42, 123 and 2024; the 3-seed table (mean +/- std) will replace this one when those Kaggle runs finish.
+> This is the original one-seed run, kept as a reference. The Phase 1 comparison trains ResNet50, DenseNet201, MaxViT-Tiny and MobileNetV2 with seeds 42, 123 and 2024; its 3-seed mean +/- std table will be added when those Kaggle runs finish.
 
 | Model | Year | Train images | Accuracy | Macro F1 | Macro AUC |
 |---|---|---|---|---|---|
 | ConvNeXt-Tiny (ImageNet pretrained, full fine-tuning) | 2022 | 21,715 | **96.61%** | 0.9656 | 0.9956 |
-| MaxViT-Tiny | 2022 | - | pending | - | - |
-| MobileNetV4-Conv-Small | 2024 | - | pending | - | - |
 
 Training setup of the ConvNeXt-Tiny run: input 224x224, batch 64, up to 10 epochs with early stopping (patience 3), AdamW (learning rate 1e-4, weight decay 0.05), cosine schedule, label smoothing 0.1, mixed precision, seed 42, one Kaggle T4 GPU (about 30 minutes).
 
@@ -372,15 +371,26 @@ Most errors are between Non-COVID and Normal. The two reference papers report ab
 
 The Phase 1 script writes `outputs/results_classifiers.csv` with mean +/- std over seeds, per-class F1, parameter count, inference time and the two Normal/Non-COVID error counts. No 3-seed numbers are reported yet; the table above is a single seed.
 
+### Phase 1 comparison (4 models x 3 seeds) - pending
+
+| Model | Year | Train images | Accuracy | Macro F1 | Macro AUC |
+|---|---|---|---|---|---|
+| ResNet50 | 2016 | 21,715 | pending | - | - |
+| DenseNet201 | 2017 | 21,715 | pending | - | - |
+| MaxViT-Tiny | 2022 | 21,715 | pending | - | - |
+| MobileNetV2 | 2018 | 21,715 | pending | - | - |
+
+No numbers are reported until the 3-seed runs finish. The script writes the mean +/- std table to `outputs/results_classifiers.csv`.
+
 **Model weights** are too large for git (over 100 MB). They are shared through a GitHub Release or a Drive link; ask the repository owner.
 
 ## 11. Project status and roadmap
 
 - [x] Dataset study, restructuring and cleaning
 - [x] Preprocessing and augmentation (`dataset.py`)
-- [x] Phase 1 training script: 3 models, 3 seeds, per-class metrics, parameters, inference time, results CSV
-- [x] Classifier 1: ConvNeXt-Tiny, seed 42 (96.61%, preliminary single-seed result)
-- [ ] Phase 1 runs: ConvNeXt-Tiny, MaxViT-Tiny, MobileNetV4 (3 seeds each)
+- [x] Phase 1 training script: 4 models, 3 seeds, per-class metrics, parameters, inference time, results CSV
+- [x] Earlier baseline: ConvNeXt-Tiny, seed 42 (96.61%, preliminary single-seed result)
+- [ ] Phase 1 runs: ResNet50, DenseNet201, MaxViT-Tiny, MobileNetV2 (3 seeds each)
 - [ ] Fine-tuning ablations: frozen backbone and gradual unfreezing
 - [ ] Limited-data runs (accuracy vs. training-set size)
 - [ ] Ablations: CLAHE on/off; lung-masked images (background removed)
