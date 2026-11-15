@@ -1,0 +1,65 @@
+{
+  "model": "maxvit_tiny_tf_224",
+  "seed": 2024,
+  "tag": "maxvit_tiny_tf_224_seed2024_frac1.0_none",
+  "freeze_mode": "none",
+  "clahe": false,
+  "train_fraction": 1.0,
+  "batch": 32,
+  "lr": 0.0001,
+  "train_images": 21715,
+  "val_images": 5417,
+  "test_images": 6788,
+  "epochs_run": 10,
+  "best_val_acc": 0.9545874100055382,
+  "params_total": 30405067,
+  "params_trainable": 30405067,
+  "inference_ms_per_image": 7.2569417343743226,
+  "test": {
+    "accuracy": 0.9658220388921627,
+    "macro_f1": 0.9652475706638907,
+    "macro_auc": 0.9952631193002941,
+    "loss": 0.35822807713403515
+  },
+  "per_class": {
+    "COVID-19": {
+      "precision": 0.9957428693060877,
+      "recall": 0.9766179540709812,
+      "f1-score": 0.9860876897133221,
+      "support": 2395
+    },
+    "Non-COVID": {
+      "precision": 0.9567519858781994,
+      "recall": 0.9622725255215269,
+      "f1-score": 0.9595043151139633,
+      "support": 2253
+    },
+    "Normal": {
+      "precision": 0.9429360331339163,
+      "recall": 0.9574766355140187,
+      "f1-score": 0.9501507071643868,
+      "support": 2140
+    }
+  },
+  "confusion_matrix": [
+    [
+      2339,
+      13,
+      43
+    ],
+    [
+      4,
+      2168,
+      81
+    ],
+    [
+      6,
+      85,
+      2049
+    ]
+  ],
+  "normal_as_noncovid": 85,
+  "noncovid_as_normal": 81,
+  "checkpoint": "outputs/best_maxvit_tiny_tf_224_seed2024_frac1.0_none.pt",
+  "timestamp": "2026-11-15 14:52:36"
+}

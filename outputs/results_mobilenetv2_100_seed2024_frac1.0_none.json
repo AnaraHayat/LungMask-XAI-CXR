@@ -1,0 +1,65 @@
+{
+  "model": "mobilenetv2_100",
+  "seed": 2024,
+  "tag": "mobilenetv2_100_seed2024_frac1.0_none",
+  "freeze_mode": "none",
+  "clahe": false,
+  "train_fraction": 1.0,
+  "batch": 128,
+  "lr": 0.0001,
+  "train_images": 21715,
+  "val_images": 5417,
+  "test_images": 6788,
+  "epochs_run": 10,
+  "best_val_acc": 0.9084364039136054,
+  "params_total": 2227715,
+  "params_trainable": 2227715,
+  "inference_ms_per_image": 0.9471952749976253,
+  "test": {
+    "accuracy": 0.9303182086034179,
+    "macro_f1": 0.9296080393172579,
+    "macro_auc": 0.9885341096119832,
+    "loss": 0.45366089004731275
+  },
+  "per_class": {
+    "COVID-19": {
+      "precision": 0.9636363636363636,
+      "recall": 0.9515657620041754,
+      "f1-score": 0.9575630252100841,
+      "support": 2395
+    },
+    "Non-COVID": {
+      "precision": 0.9460600375234521,
+      "recall": 0.8952507767421216,
+      "f1-score": 0.9199543899657925,
+      "support": 2253
+    },
+    "Normal": {
+      "precision": 0.8812745525971192,
+      "recall": 0.9434579439252336,
+      "f1-score": 0.9113067027758971,
+      "support": 2140
+    }
+  },
+  "confusion_matrix": [
+    [
+      2279,
+      27,
+      89
+    ],
+    [
+      53,
+      2017,
+      183
+    ],
+    [
+      33,
+      88,
+      2019
+    ]
+  ],
+  "normal_as_noncovid": 88,
+  "noncovid_as_normal": 183,
+  "checkpoint": "outputs/best_mobilenetv2_100_seed2024_frac1.0_none.pt",
+  "timestamp": "2026-11-15 15:30:46"
+}

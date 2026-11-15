@@ -1,0 +1,65 @@
+{
+  "model": "densenet201",
+  "seed": 42,
+  "tag": "densenet201_seed42_frac1.0_none",
+  "freeze_mode": "none",
+  "clahe": false,
+  "train_fraction": 1.0,
+  "batch": 32,
+  "lr": 0.0001,
+  "train_images": 21715,
+  "val_images": 5417,
+  "test_images": 6788,
+  "epochs_run": 6,
+  "best_val_acc": 0.953295181834964,
+  "params_total": 18098691,
+  "params_trainable": 18098691,
+  "inference_ms_per_image": 5.371190034375672,
+  "test": {
+    "accuracy": 0.966853270477313,
+    "macro_f1": 0.9663096616240008,
+    "macro_auc": 0.9957734517113437,
+    "loss": 0.36481160852722233
+  },
+  "per_class": {
+    "COVID-19": {
+      "precision": 0.9949001274968126,
+      "recall": 0.9774530271398747,
+      "f1-score": 0.9860994102780118,
+      "support": 2395
+    },
+    "Non-COVID": {
+      "precision": 0.9523393091386095,
+      "recall": 0.966711051930759,
+      "f1-score": 0.9594713656387666,
+      "support": 2253
+    },
+    "Normal": {
+      "precision": 0.9515828677839852,
+      "recall": 0.9551401869158879,
+      "f1-score": 0.9533582089552238,
+      "support": 2140
+    }
+  },
+  "confusion_matrix": [
+    [
+      2341,
+      18,
+      36
+    ],
+    [
+      7,
+      2178,
+      68
+    ],
+    [
+      5,
+      91,
+      2044
+    ]
+  ],
+  "normal_as_noncovid": 91,
+  "noncovid_as_normal": 68,
+  "checkpoint": "outputs/best_densenet201_seed42_frac1.0_none.pt",
+  "timestamp": "2026-11-15 11:50:15"
+}
