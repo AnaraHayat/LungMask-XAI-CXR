@@ -51,7 +51,6 @@ class CXRDataset(Dataset):
         self.size = img_size
         self.use_clahe = use_clahe
         self.return_masks = return_masks
-        self.clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
 
         tf = [T.Resize((img_size, img_size))]
         if train:
@@ -77,7 +76,8 @@ class CXRDataset(Dataset):
         r = self.df.iloc[i]
         gray = np.array(Image.open(self._path(r.image)).convert("L"))
         if self.use_clahe:
-            gray = self.clahe.apply(gray)
+            # create it per call: cv2.CLAHE is not picklable for DataLoader workers
+            gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
         img = self.tf(Image.fromarray(gray).convert("RGB"))
         if not self.return_masks:
             return img, int(r.label)

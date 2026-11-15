@@ -137,6 +137,7 @@ LungMask-XAI-CXR/
 ├── requirements.txt
 ├── .gitignore
 ├── dataset.py               preprocessing + CXRDataset
+├── preprocess_kaggle.py     Kaggle preprocessing check + example figure
 ├── train_classifier.py      Phase 1 training, metrics and results table
 ├── app/                     web app (planned, empty for now)
 ├── models/                  trained weights (not tracked, see section 10)
@@ -199,6 +200,12 @@ The PyTorch `Dataset` (`CXRDataset`) and the whole preprocessing pipeline (see s
 - **Output:** tensors; `outputs/preprocess_check.png` (self-test)
 - **Run:** `python src/dataset.py`
 
+#### `preprocess_kaggle.py`
+Verifies the preprocessing on the Kaggle copy of the data without modifying it. It finds the dataset root and manifest automatically, prints the number of train/val/test images and the class counts, checks the normalized tensor shape and range, and saves `outputs/preprocessing_kaggle.png` with original, CLAHE and augmented examples. No preprocessed images are written to disk; training applies the pipeline on the fly.
+- **Input:** Kaggle COVID-QU-Ex + `manifest_clean.csv`
+- **Output:** printed report, `outputs/preprocessing_kaggle.png`
+- **Run on Kaggle:** `%run /kaggle/input/<code-dataset>/preprocess_kaggle.py`
+
 #### `train_classifier.py` (Phase 1)
 Trains and evaluates one or more `timm` classifiers on Kaggle and finds the dataset paths automatically. It loops over models and seeds, uses AdamW, a cosine learning-rate schedule, mixed precision, label smoothing 0.1 and early stopping on validation accuracy, then evaluates **once** on the test split.
 - **Models (default):** `resnet50`, `densenet201`, `maxvit_tiny_tf_224`, `mobilenetv2_100`
@@ -209,7 +216,7 @@ Trains and evaluates one or more `timm` classifiers on Kaggle and finds the data
 - **Aggregate output:** `outputs/results_classifiers_runs.csv` (one row per model/seed) and `outputs/results_classifiers.csv` (mean +/- std over seeds)
 - **Run:** see section 9
 
-`<TAG>` is built from the settings, for example `convnext_tiny_seed42_frac1.0_none`, so runs never overwrite each other. The test split is touched only once per run, after the best validation epoch is selected. The JSON also stores the two specific error counts (`Normal -> Non-COVID` and `Non-COVID -> Normal`) because that is where most mistakes occur.
+`<TAG>` is built from the settings, for example `resnet50_seed42_frac1.0_none`, so runs never overwrite each other. The test split is touched only once per run, after the best validation epoch is selected. The JSON also stores the two specific error counts (`Normal -> Non-COVID` and `Non-COVID -> Normal`) because that is where most mistakes occur.
 
 ### Other files
 
@@ -223,6 +230,7 @@ Trains and evaluates one or more `timm` classifiers on Kaggle and finds the data
 | `outputs/preprocessing_check.png` | Random X-rays per class used to inspect image quality. |
 | `outputs/preprocessing_check_hist.png` | Brightness and noise histograms per class. |
 | `outputs/preprocess_check.png` | Original vs. CLAHE vs. augmented examples (made by `python src/dataset.py`). |
+| `outputs/preprocessing_kaggle.png` | Same check on the Kaggle data (made by `preprocess_kaggle.py`). |
 | `outputs/results_classifiers.csv` | Phase 1 summary table: mean +/- std over seeds, per-class F1, parameters, inference time, Normal/Non-COVID errors. |
 | `outputs/results_classifiers_runs.csv` | One row per model/seed run, including the checkpoint path. |
 
@@ -251,13 +259,21 @@ Measured on 300 training images per class:
 | Do classes differ in brightness? | Mean about 138 / 126 / 130 (COVID-19 / Non-COVID / Normal); border about 108 / 93 / 99 | Possible source differences; lung-mask check and brightness jitter address this |
 | Is contrast enhancement needed? | Not proven | CLAHE kept as an optional experiment (off by default) |
 
-### Pipeline in `src/dataset.py` (applied on the fly, nothing is saved to disk)
+### Pipeline in `dataset.py` (applied on the fly, nothing is saved to disk)
 
 1. Optional CLAHE on the grayscale image (off by default).
 2. Grayscale to 3 channels (pretrained models expect RGB).
 3. Resize to 224x224.
 4. **Training images only:** rotation up to 10 degrees, zoom 0.9-1.1, brightness and contrast jitter 0.2. Horizontal flip is available but off by default because it moves the heart to the other side.
 5. Scale to 0-1 and normalize with ImageNet mean and standard deviation.
+
+The pipeline is applied **inside the training loop**, directly on the Kaggle copy of the data, so there is no separate preprocessed copy of the 33,920 images and the official split is never changed. To verify it on Kaggle before training:
+
+```
+%run /kaggle/input/<code-dataset>/preprocess_kaggle.py
+```
+
+It prints the split/class counts and the normalized tensor shape and range, and saves `outputs/preprocessing_kaggle.png` with original, CLAHE and augmented examples. The Kaggle dataset is only read, never modified.
 
 ## 8. Installation and local setup
 
@@ -297,23 +313,29 @@ pip install -r requirements.txt
 
 No local GPU is needed. Training uses a free Kaggle GPU.
 
-1. Create a private Kaggle dataset (for example `dl-code`) containing `dataset.py`, `train_classifier.py` and `manifest_clean.csv` (a `data/` folder is fine too; the script searches for the files).
-2. Open the COVID-QU-Ex dataset page, click **New Notebook**, then **Add Input** and add `dl-code`.
+1. Create a private Kaggle dataset (for example `covid19`) containing `dataset.py`, `train_classifier.py`, `preprocess_kaggle.py` and `manifest_clean.csv` (a `data/` folder is fine too; the scripts search for the files).
+2. Open the COVID-QU-Ex dataset page, click **New Notebook**, then **Add Input** and add `covid19`.
 3. Notebook settings: Accelerator **GPU T4 x2**, Internet **On** (pretrained weights are downloaded; Kaggle requires phone verification for this).
-4. Run three cells:
+4. Run the cells:
    ```
    !pip install -q timm
    ```
    ```python
    import os
    for dp, dn, fn in os.walk("/kaggle/input"):
-       if "train_classifier.py" in fn:
-           print(os.path.join(dp, "train_classifier.py"))
+       for name in ("train_classifier.py", "preprocess_kaggle.py"):
+           if name in fn:
+               print(os.path.join(dp, name))
        if dp.count(os.sep) >= 5:
            dn[:] = []
    ```
+   Check the preprocessing on a few images first:
    ```
-   %run "PATH_PRINTED_ABOVE"
+   %run "PATH_TO_preprocess_kaggle.py"
+   ```
+   Then train:
+   ```
+   %run "PATH_TO_train_classifier.py"
    ```
 5. Optional: set environment variables in a cell **before** `%run` to choose a subset without editing the file:
    ```python

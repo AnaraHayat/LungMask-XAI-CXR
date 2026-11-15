@@ -104,8 +104,12 @@ def set_seed(seed: int) -> None:
         torch.cuda.manual_seed_all(seed)
 
 
-def find_file(name, base="/kaggle/input", max_depth=6):
-    """Return the folder that contains 'name' under /kaggle/input."""
+KAGGLE_INPUT = os.environ.get("KAGGLE_INPUT", "/kaggle/input")
+
+
+def find_file(name, base=None, max_depth=6):
+    """Return the folder that contains 'name' under the Kaggle input folder."""
+    base = base or KAGGLE_INPUT
     for dp, dn, fn in os.walk(base):
         if name in fn:
             return dp
@@ -114,8 +118,9 @@ def find_file(name, base="/kaggle/input", max_depth=6):
     raise FileNotFoundError(f"{name} not found under {base}. Did you add it as an Input?")
 
 
-def find_dataset_root(base="/kaggle/input", max_depth=6):
+def find_dataset_root(base=None, max_depth=6):
     """Return the folder that contains the original nested COVID-QU-Ex layout."""
+    base = base or KAGGLE_INPUT
     key = "Lung Segmentation Data"
     for dp, dn, _ in os.walk(base):
         if key in dn and os.path.isdir(os.path.join(dp, key, key)):
