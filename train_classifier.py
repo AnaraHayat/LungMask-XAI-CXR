@@ -71,10 +71,17 @@ USE_CLAHE = os.environ.get("USE_CLAHE", "0") == "1"
 TRAIN_FRACTION = float(os.environ.get("TRAIN_FRACTION", "1.0"))
 PATIENCE = int(os.environ.get("PATIENCE", "3"))
 IMG = int(os.environ.get("IMG", "224"))
+# checkpoint selection metric on the validation split:
+# "accuracy" (Phase 1 default), "macro_f1", or "normal_noncovid"
+# (lowest combined Normal -> Non-COVID + Non-COVID -> Normal error count).
+SELECT_METRIC = os.environ.get("SELECT_METRIC", "accuracy").strip().lower()
 
 # fine-tuning mode: "none" (all weights), "head" (classifier only),
-# or "gradual" (head -> last stage(s) -> all, at a lower LR)
+# or "gradual" (head -> last stage(s) -> all, at a lower LR).
+# FREEZE_MODES accepts a comma-separated list, e.g. "none,head,gradual".
 FREEZE_MODE = os.environ.get("FREEZE_MODE", "none").strip().lower()
+FREEZE_MODES = [m.strip().lower() for m in
+                os.environ.get("FREEZE_MODES", FREEZE_MODE).split(",") if m.strip()]
 FREEZE_EPOCHS = int(os.environ.get("FREEZE_EPOCHS", "2"))       # head-only epochs
 GRADUAL_EPOCHS = int(os.environ.get("GRADUAL_EPOCHS", "2"))     # last-stage epochs
 GRADUAL_STAGES = int(os.environ.get("GRADUAL_STAGES", "1"))     # how many stages to unfreeze first
@@ -93,6 +100,8 @@ if SMOKE:  # tiny fake data + a small untrained model so the whole file can be t
     EPOCHS = int(os.environ.get("SMOKE_EPOCHS", "1"))
     IMG = int(os.environ.get("SMOKE_IMG", "64"))
     BATCH = int(os.environ.get("SMOKE_BATCH", "8"))
+    FREEZE_MODES = [m.strip() for m in
+                    os.environ.get("SMOKE_FREEZE_MODES", "none").split(",") if m.strip()]
     OUT = Path(tempfile.mkdtemp(prefix="cxr_smoke_out_"))
 
 
@@ -229,6 +238,8 @@ def evaluate(model, loader, crit):
     probs = torch.cat(probs).numpy()
     labels = torch.cat(labels).numpy()
     preds = probs.argmax(1)
+    normal_as_noncovid = int(((labels == 2) & (preds == 1)).sum())
+    noncovid_as_normal = int(((labels == 1) & (preds == 2)).sum())
 
     auc = float("nan")
     try:
@@ -242,9 +253,26 @@ def evaluate(model, loader, crit):
         "accuracy": float(accuracy_score(labels, preds)),
         "macro_f1": float(f1_score(labels, preds, average="macro", zero_division=0)),
         "macro_auc": auc,
+        "normal_as_noncovid": normal_as_noncovid,
+        "noncovid_as_normal": noncovid_as_normal,
+        "normal_noncovid_total": normal_as_noncovid + noncovid_as_normal,
         "probs": probs,
         "labels": labels,
     }
+
+
+def selection_score(val):
+    """Validation score used to choose the checkpoint.
+
+    The default reproduces Phase 1 (validation accuracy). For the error-focused
+    fine-tuning sweep, set SELECT_METRIC=normal_noncovid so the lowest combined
+    Normal <-> Non-COVID error count wins, with accuracy as the tie-breaker.
+    """
+    if SELECT_METRIC == "normal_noncovid":
+        return (-val["normal_noncovid_total"], val["accuracy"])
+    if SELECT_METRIC == "macro_f1":
+        return (val["macro_f1"], val["accuracy"])
+    return (val["accuracy"],)
 
 
 @torch.no_grad()
@@ -287,20 +315,22 @@ def per_class_metrics(labels, probs):
 
 
 # ------------------------------------------------------------- one run
-def train_one(model_name, seed, manifest, root, layout):
+def train_one(model_name, seed, freeze_mode, manifest, root, layout):
     """Train, select on validation, evaluate once on test, save artifacts."""
     import timm
     from sklearn.metrics import confusion_matrix
 
     global OUT
     set_seed(seed)
-    tag = f"{model_name}_seed{seed}_frac{TRAIN_FRACTION}_{FREEZE_MODE}"
+    tag = f"{model_name}_seed{seed}_frac{TRAIN_FRACTION}_{freeze_mode}"
     if USE_CLAHE:
         tag += "_clahe"
+    if SELECT_METRIC != "accuracy":
+        tag += f"_sel{SELECT_METRIC}"
     batch = BATCH or BATCH_BY_MODEL.get(model_name, 32)
 
     print("\n" + "=" * 78)
-    print(f"RUN {tag} | batch {batch} | train fraction {TRAIN_FRACTION}")
+    print(f"RUN {tag} | batch {batch} | train fraction {TRAIN_FRACTION} | select {SELECT_METRIC}")
     print("=" * 78)
 
     kw = dict(manifest=manifest, root=root, dataset="lung_seg", layout=layout,
@@ -325,7 +355,7 @@ def train_one(model_name, seed, manifest, root, layout):
     params_total = sum(p.numel() for p in model.parameters())
     print(f"parameters: {params_total / 1e6:.2f} M | device {dev}")
 
-    if FREEZE_MODE == "none":
+    if freeze_mode == "none":
         set_trainable(model, "all")
         stage = "all"
     else:
@@ -336,13 +366,13 @@ def train_one(model_name, seed, manifest, root, layout):
     crit = nn.CrossEntropyLoss(label_smoothing=LABEL_SMOOTHING)
     scaler = torch.amp.GradScaler("cuda", enabled=dev.type == "cuda")
 
-    best_acc, bad, history = 0.0, 0, []
+    best_acc, best_nn, best_score, bad, history = 0.0, None, (-float("inf"), -float("inf")), 0, []
     ckpt = OUT / f"best_{tag}.pt"
     t0 = time.time()
 
     for ep in range(1, EPOCHS + 1):
         # ---- gradual unfreezing: head -> last stage(s) -> all ----
-        if FREEZE_MODE == "gradual":
+        if freeze_mode == "gradual":
             if ep == FREEZE_EPOCHS + 1:
                 set_trainable(model, "last")
                 opt, sched = new_opt_sched(model, LR * UNFREEZE_LR_MULT, EPOCHS - ep + 1)
@@ -375,13 +405,17 @@ def train_one(model_name, seed, manifest, root, layout):
         history.append(dict(epoch=ep, stage=stage, lr=opt.param_groups[0]["lr"],
                             train_loss=tl / tn, train_acc=tc / tn,
                             val_loss=val["loss"], val_acc=val["accuracy"],
-                            val_f1=val["macro_f1"]))
+                            val_f1=val["macro_f1"],
+                            val_normal_noncovid=val["normal_noncovid_total"]))
         print(f"ep {ep:02d} [{stage:5s}] | train loss {tl/tn:.3f} acc {tc/tn:.3f} | "
-              f"val loss {val['loss']:.3f} acc {val['accuracy']:.3f} f1 {val['macro_f1']:.3f} | "
-              f"{(time.time()-t0)/60:.1f} min")
+              f"val loss {val['loss']:.3f} acc {val['accuracy']:.3f} f1 {val['macro_f1']:.3f} "
+              f"nn {val['normal_noncovid_total']} | {(time.time()-t0)/60:.1f} min")
 
-        if val["accuracy"] > best_acc:
-            best_acc, bad = val["accuracy"], 0
+        score = selection_score(val)
+        if score > best_score:
+            best_score, best_acc = score, val["accuracy"]
+            best_nn = val["normal_noncovid_total"]
+            bad = 0
             torch.save(model.state_dict(), ckpt)
         else:
             bad += 1
@@ -413,10 +447,12 @@ def train_one(model_name, seed, manifest, root, layout):
 
     result = {
         "model": model_name, "seed": seed, "tag": tag,
-        "freeze_mode": FREEZE_MODE, "clahe": USE_CLAHE,
+        "freeze_mode": freeze_mode, "clahe": USE_CLAHE,
         "train_fraction": TRAIN_FRACTION, "batch": batch, "lr": LR,
+        "select_metric": SELECT_METRIC,
         "train_images": len(ds_tr), "val_images": len(ds_va), "test_images": len(ds_te),
         "epochs_run": len(history), "best_val_acc": best_acc,
+        "best_val_normal_noncovid": best_nn,
         "params_total": int(params_total), "params_trainable": int(params_trainable),
         "inference_ms_per_image": float(infer_ms),
         "test": {"accuracy": float(test["accuracy"]),
@@ -438,7 +474,7 @@ def train_one(model_name, seed, manifest, root, layout):
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    fig, ax = plt.subplots(1, 3, figsize=(16, 4))
+    fig, ax = plt.subplots(1, 4, figsize=(20, 4))
     h = pd.DataFrame(history)
     ax[0].plot(h.epoch, h.train_loss, label="train")
     ax[0].plot(h.epoch, h.val_loss, label="val")
@@ -446,13 +482,16 @@ def train_one(model_name, seed, manifest, root, layout):
     ax[1].plot(h.epoch, h.train_acc, label="train")
     ax[1].plot(h.epoch, h.val_acc, label="val")
     ax[1].set_title("accuracy"); ax[1].legend()
-    ax[2].imshow(cm, cmap="Blues")
-    ax[2].set_xticks(range(3)); ax[2].set_xticklabels(CLASSES, rotation=20)
-    ax[2].set_yticks(range(3)); ax[2].set_yticklabels(CLASSES)
+    ax[2].plot(h.epoch, h.val_normal_noncovid, marker="o")
+    ax[2].set_title("val Normal <-> Non-COVID errors")
+    ax[2].set_xlabel("epoch")
+    ax[3].imshow(cm, cmap="Blues")
+    ax[3].set_xticks(range(3)); ax[3].set_xticklabels(CLASSES, rotation=20)
+    ax[3].set_yticks(range(3)); ax[3].set_yticklabels(CLASSES)
     for i in range(3):
         for j in range(3):
-            ax[2].text(j, i, cm[i, j], ha="center", va="center")
-    ax[2].set_title("confusion matrix (test)")
+            ax[3].text(j, i, cm[i, j], ha="center", va="center")
+    ax[3].set_title("confusion matrix (test)")
     fig.suptitle(tag, fontsize=10)
     plt.tight_layout()
     plt.savefig(OUT / f"curves_{tag}.png", dpi=110)
@@ -485,6 +524,7 @@ def aggregate_results(out_dir):
         pc = r["per_class"]
         rows.append({
             "model": r["model"], "seed": r["seed"], "freeze_mode": r["freeze_mode"],
+            "select_metric": r.get("select_metric", "accuracy"),
             "clahe": r["clahe"], "train_fraction": r["train_fraction"],
             "train_images": r["train_images"], "epochs_run": r["epochs_run"],
             "params_M": r["params_total"] / 1e6,
@@ -505,14 +545,15 @@ def aggregate_results(out_dir):
         print("no result JSON files found, nothing to aggregate")
         return
 
-    runs = pd.DataFrame(rows).sort_values(["model", "freeze_mode", "seed"])
+    runs = pd.DataFrame(rows).sort_values(["model", "freeze_mode", "select_metric", "seed"])
     runs.to_csv(Path(out_dir) / "results_classifiers_runs.csv", index=False)
 
     agg_rows = []
-    for keys, g in runs.groupby(["model", "freeze_mode", "clahe", "train_fraction"], dropna=False):
-        model, mode, clahe, frac = keys
-        row = {"model": model, "freeze_mode": mode, "clahe": bool(clahe),
-               "train_fraction": frac, "n_seeds": len(g),
+    for keys, g in runs.groupby(
+            ["model", "freeze_mode", "clahe", "train_fraction", "select_metric"], dropna=False):
+        model, mode, clahe, frac, select_metric = keys
+        row = {"model": model, "freeze_mode": mode, "select_metric": select_metric,
+               "clahe": bool(clahe), "train_fraction": frac, "n_seeds": len(g),
                "train_images": int(g["train_images"].iloc[0]),
                "params_M": float(g["params_M"].iloc[0])}
         for col in ["accuracy", "macro_f1", "macro_auc", "infer_ms_img",
@@ -522,22 +563,48 @@ def aggregate_results(out_dir):
             m, s = _mean_std(g[col])
             row[f"{col}_mean"] = m
             row[f"{col}_std"] = s
+        # combined Normal <-> Non-COVID error count: the focus of the fine-tuning runs
+        total_mean, total_std = _mean_std(g["normal_as_noncovid"] + g["noncovid_as_normal"])
+        row["normal_noncovid_total_mean"] = total_mean
+        row["normal_noncovid_total_std"] = total_std
         agg_rows.append(row)
 
-    agg = pd.DataFrame(agg_rows).sort_values(["model", "freeze_mode"])
+    agg = pd.DataFrame(agg_rows).sort_values(["model", "freeze_mode", "select_metric"])
     agg.to_csv(Path(out_dir) / "results_classifiers.csv", index=False)
 
     print("\n================ SUMMARY (mean +/- std over seeds) ================")
-    show = agg[["model", "freeze_mode", "n_seeds", "train_images", "params_M",
+    show = agg[["model", "freeze_mode", "select_metric", "n_seeds", "train_images", "params_M",
                 "accuracy_mean", "accuracy_std", "macro_f1_mean", "macro_f1_std",
                 "macro_auc_mean", "macro_auc_std", "infer_ms_img_mean"]].copy()
-    show.columns = ["model", "mode", "seeds", "train", "params_M",
+    show.columns = ["model", "mode", "select", "seeds", "train", "params_M",
                     "acc", "acc_std", "f1", "f1_std", "auc", "auc_std", "ms/img"]
     print(show.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
-    print(f"\nNormal<->Non-COVID errors: "
-          f"{agg['normal_as_noncovid_mean'].mean():.1f} / "
-          f"{agg['noncovid_as_normal_mean'].mean():.1f} (mean over models)")
-    print(f"saved {Path(out_dir) / 'results_classifiers.csv'}")
+
+    # The fine-tuning experiment is judged by the Normal <-> Non-COVID errors,
+    # not by accuracy alone. Show both error directions and their sum.
+    print("\n================ NORMAL <-> NON-COVID FOCUS ================")
+    focus = agg[["model", "freeze_mode", "select_metric", "n_seeds",
+                 "accuracy_mean", "macro_f1_mean",
+                 "recall_noncovid_mean", "recall_normal_mean",
+                 "normal_as_noncovid_mean", "noncovid_as_normal_mean",
+                 "normal_noncovid_total_mean"]].copy()
+    focus = focus.sort_values(["model", "select_metric", "normal_noncovid_total_mean"])
+    focus.columns = ["model", "mode", "select", "seeds", "acc", "f1",
+                     "recall_noncovid", "recall_normal",
+                     "normal->noncovid", "noncovid->normal", "total"]
+    print(focus.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
+
+    for (model, select_metric), g in agg.groupby(["model", "select_metric"]):
+        g = g.sort_values("normal_noncovid_total_mean")
+        best = g.iloc[0]
+        print(f"\n{model} [{select_metric}]: lowest Normal<->Non-COVID error count -> "
+              f"{best.freeze_mode} ({best.normal_noncovid_total_mean:.1f} errors, "
+              f"acc {best.accuracy_mean:.4f})")
+        base = g[g.freeze_mode == "none"]
+        if len(base) and best.freeze_mode != "none":
+            delta = best.normal_noncovid_total_mean - base.iloc[0].normal_noncovid_total_mean
+            print(f"  change vs full fine-tuning: {delta:+.1f} errors")
+    print(f"\nsaved {Path(out_dir) / 'results_classifiers.csv'}")
 
 
 # ------------------------------------------------------------- main
@@ -551,8 +618,12 @@ def main():
         aggregate_results(OUT)
         return
 
-    if FREEZE_MODE not in {"none", "head", "gradual"}:
-        raise ValueError(f"FREEZE_MODE must be none/head/gradual, got {FREEZE_MODE!r}")
+    bad_modes = [m for m in FREEZE_MODES if m not in {"none", "head", "gradual"}]
+    if bad_modes:
+        raise ValueError(f"FREEZE_MODES must be none/head/gradual, got {bad_modes!r}")
+    if SELECT_METRIC not in {"accuracy", "macro_f1", "normal_noncovid"}:
+        raise ValueError("SELECT_METRIC must be accuracy, macro_f1 or normal_noncovid, "
+                         f"got {SELECT_METRIC!r}")
 
     if SMOKE:
         manifest, root = make_fake_data()
@@ -580,19 +651,20 @@ def main():
 
     print(f"models   : {MODELS}")
     print(f"seeds    : {SEEDS}")
-    print(f"mode     : {FREEZE_MODE} | epochs {EPOCHS} | lr {LR} | img {IMG}")
+    print(f"modes    : {FREEZE_MODES} | select {SELECT_METRIC} | epochs {EPOCHS} | lr {LR} | img {IMG}")
 
     failures = []
-    for model_name in MODELS:
-        for seed in SEEDS:
-            try:
-                train_one(model_name, seed, manifest, root, layout)
-            except Exception as e:  # keep going so one bad model does not kill the session
-                failures.append((model_name, seed, repr(e)))
-                print(f"RUN FAILED: {model_name} seed {seed}: {e}")
-                traceback.print_exc()
-                if dev.type == "cuda":
-                    torch.cuda.empty_cache()
+    for freeze_mode in FREEZE_MODES:
+        for model_name in MODELS:
+            for seed in SEEDS:
+                try:
+                    train_one(model_name, seed, freeze_mode, manifest, root, layout)
+                except Exception as e:  # keep going so one bad model does not kill the session
+                    failures.append((model_name, freeze_mode, seed, repr(e)))
+                    print(f"RUN FAILED: {model_name} {freeze_mode} seed {seed}: {e}")
+                    traceback.print_exc()
+                    if dev.type == "cuda":
+                        torch.cuda.empty_cache()
 
     aggregate_results(OUT)
     if failures:

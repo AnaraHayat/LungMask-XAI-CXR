@@ -51,8 +51,8 @@ We classify chest X-rays into **COVID-19**, **Non-COVID pneumonia** and **Normal
 | O1 | Build a clean, reproducible data pipeline for COVID-QU-Ex | Done |
 | O2 | Train and compare modern classifiers (ResNet50, DenseNet201, MaxViT, MobileNetV2) | Done - 4 models x 3 seeds; best mean 96.62% (MaxViT-Tiny) |
 | O3 | Train lung and infection segmentation models | Planned |
-| O4 | Compare several explanation methods (Grad-CAM, Score-CAM, others) on the same model | Planned |
-| O5 | Quantify explanations: fraction of heatmap energy inside the lung mask, and overlap with the infection mask (COVID-19 only) | Planned |
+| O4 | Compare several explanation methods (Grad-CAM, Score-CAM, others) on the same model | In progress - `heatmap_lung_check.py` supports Grad-CAM, Grad-CAM++ and Score-CAM |
+| O5 | Quantify explanations: fraction of heatmap energy inside the lung mask, and overlap with the infection mask (COVID-19 only) | In progress - lung-mask energy fraction implemented; Kaggle run pending |
 | O6 | Test for image-source shortcuts (full image vs. lung-masked image) | Planned |
 | O7 | Deliver a small web app | Planned |
 
@@ -80,7 +80,7 @@ flowchart LR
 | Classifier | Predicts COVID-19 / Non-COVID / Normal with a confidence value | Implemented and compared (ResNet50, DenseNet201, MaxViT, MobileNetV2; 3 seeds each) |
 | Lung segmentation | Draws the lung area on the X-ray | Planned |
 | Infection segmentation | Marks infected regions and reports the share of lung affected (reliable for COVID-19 only) | Planned |
-| Explanation | Heatmaps showing where the classifier looked | Planned |
+| Explanation | Heatmaps showing where the classifier looked | Implemented (`heatmap_lung_check.py`); Kaggle run pending |
 | Lung-overlap check | Share of heatmap inside the lungs; warns when it is low | Planned |
 | Web app | Upload, predict, show all outputs | Planned |
 
@@ -139,6 +139,7 @@ LungMask-XAI-CXR/
 ├── dataset.py               preprocessing + CXRDataset
 ├── preprocess_kaggle.py     Kaggle preprocessing check + example figure
 ├── train_classifier.py      Phase 1 training, metrics and results table
+├── heatmap_lung_check.py    Phase 3/4 heatmap-inside-lung check
 ├── app/                     web app (planned, empty for now)
 ├── models/                  trained weights (not tracked, see section 10)
 ├── outputs/                 figures and result files
@@ -207,16 +208,27 @@ Verifies the preprocessing on the Kaggle copy of the data without modifying it. 
 - **Run on Kaggle:** `%run /kaggle/input/<code-dataset>/preprocess_kaggle.py`
 
 #### `train_classifier.py` (Phase 1)
-Trains and evaluates one or more `timm` classifiers on Kaggle and finds the dataset paths automatically. It loops over models and seeds, uses AdamW, a cosine learning-rate schedule, mixed precision, label smoothing 0.1 and early stopping on validation accuracy, then evaluates **once** on the test split.
+Trains and evaluates one or more `timm` classifiers on Kaggle and finds the dataset paths automatically. It loops over models and seeds, uses AdamW, a cosine learning-rate schedule, mixed precision, label smoothing 0.1 and early stopping on the validation selection score (accuracy by default), then evaluates **once** on the test split.
 - **Models (default):** `resnet50`, `densenet201`, `maxvit_tiny_tf_224`, `mobilenetv2_100`
 - **Seeds (default):** `42, 123, 2024` (3 seeds per model; the results table reports mean +/- std)
-- **Fine-tuning mode:** `FREEZE_MODE = none` (full fine-tuning), `head` (classifier only), or `gradual` (head -> last stage(s) -> all, at a lower LR)
-- **Options (top of the file or environment variables):** `MODELS`, `SEEDS`, `BATCH`, `EPOCHS`, `LR`, `USE_CLAHE`, `TRAIN_FRACTION`, `FREEZE_MODE`, `FREEZE_EPOCHS`, `GRADUAL_EPOCHS`, `GRADUAL_STAGES`, `PATIENCE`
+- **Fine-tuning modes:** `none` (full fine-tuning), `head` (classifier only), or `gradual` (head -> last stage(s) -> all, at a lower LR). `FREEZE_MODES` accepts a comma-separated list such as `head,gradual`, so one session can run several modes.
+- **Options (top of the file or environment variables):** `MODELS`, `SEEDS`, `BATCH`, `EPOCHS`, `LR`, `USE_CLAHE`, `TRAIN_FRACTION`, `FREEZE_MODE`, `FREEZE_MODES`, `FREEZE_EPOCHS`, `GRADUAL_EPOCHS`, `GRADUAL_STAGES`, `SELECT_METRIC`, `PATIENCE`
 - **Per-run output:** `best_<TAG>.pt`, `history_<TAG>.csv`, `results_<TAG>.json` (per-class precision/recall/F1, confusion matrix, macro AUC, parameter count, inference time per image, checkpoint path), `curves_<TAG>.png`
-- **Aggregate output:** `outputs/results_classifiers_runs.csv` (one row per model/seed) and `outputs/results_classifiers.csv` (mean +/- std over seeds)
+- **Aggregate output:** `outputs/results_classifiers_runs.csv` (one row per model/seed) and `outputs/results_classifiers.csv` (mean +/- std over seeds, including the combined Normal <-> Non-COVID error count)
 - **Run:** see section 9
 
-`<TAG>` is built from the settings, for example `resnet50_seed42_frac1.0_none`, so runs never overwrite each other. The test split is touched only once per run, after the best validation epoch is selected. The JSON also stores the two specific error counts (`Normal -> Non-COVID` and `Non-COVID -> Normal`) because that is where most mistakes occur.
+`<TAG>` is built from the settings, for example `resnet50_seed42_frac1.0_none`, so runs never overwrite each other. When `SELECT_METRIC` is not `accuracy`, the tag ends with `_sel<metric>` (for example `..._head_selnormal_noncovid`). The test split is touched only once per run, after the best validation epoch is selected. The JSON also stores the two specific error counts (`Normal -> Non-COVID` and `Non-COVID -> Normal`) because that is where most mistakes occur. The aggregate table adds `normal_noncovid_total_mean/std`, and the script prints a `NORMAL <-> NON-COVID FOCUS` table sorted by that count.
+
+The default `SELECT_METRIC=accuracy` reproduces Phase 1. Set `SELECT_METRIC=normal_noncovid` for the error-focused fine-tuning sweep: the checkpoint with the lowest combined Normal <-> Non-COVID validation error count is kept, with accuracy as the tie-breaker. `SELECT_METRIC=macro_f1` is also available. The selection metric is saved in the JSON and in the aggregate table, so accuracy-selected and error-selected runs can coexist in one output folder.
+
+#### `heatmap_lung_check.py` (Phase 3/4)
+Loads the best classifier checkpoints and measures whether the explanation heatmaps actually fall inside the lungs. It runs Grad-CAM, Grad-CAM++ and/or Score-CAM, uses the ground-truth lung mask from COVID-QU-Ex, and reports the fraction of non-negative heatmap energy inside the lung mask. Results are split by correct vs wrong predictions and by the two Normal <-> Non-COVID error directions.
+- **Input:** `outputs/best_<TAG>.pt` + `results_<TAG>.json` from Phase 1 or the fine-tuning sweep, and the test split with lung masks
+- **Options:** `MODELS`, `SEED`, `FREEZE_MODE`, `SELECT_METRIC`, `METHODS` (`gradcam,gradcam++,scorecam`), `MAX_IMAGES` (0 = all), `IMG`, `USE_CLAHE`, `OUT_DIR`, `CHECKPOINT_DIR`
+- **Output:** `outputs/heatmap_lung_per_image.csv`, `outputs/heatmap_lung_summary.csv`, `outputs/heatmap_lung_summary.json`, `outputs/heatmap_lung_summary.png`, and `outputs/heatmap_examples_<model>.png`
+- **Run on Kaggle:** `%run /kaggle/input/<code-dataset>/heatmap_lung_check.py` (needs `grad-cam`; see section 9)
+
+The script explains the **predicted** class, because the question is where the model looked when it made its decision. Score-CAM is much slower than Grad-CAM; use `MAX_IMAGES` (for example 200) for a first Score-CAM pass.
 
 ### Other files
 
@@ -231,8 +243,13 @@ Trains and evaluates one or more `timm` classifiers on Kaggle and finds the data
 | `outputs/preprocessing_check_hist.png` | Brightness and noise histograms per class. |
 | `outputs/preprocess_check.png` | Original vs. CLAHE vs. augmented examples (made by `python src/dataset.py`). |
 | `outputs/preprocessing_kaggle.png` | Same check on the Kaggle data (made by `preprocess_kaggle.py`). |
-| `outputs/results_classifiers.csv` | Phase 1 summary table: mean +/- std over seeds, per-class F1, parameters, inference time, Normal/Non-COVID errors. |
-| `outputs/results_classifiers_runs.csv` | One row per model/seed run, including the checkpoint path. |
+| `outputs/results_classifiers.csv` | Phase 1/fine-tuning summary table: mean +/- std over seeds, selection metric, per-class F1, parameters, inference time, Normal/Non-COVID errors. |
+| `outputs/results_classifiers_runs.csv` | One row per model/seed run, including the selection metric and checkpoint path. |
+| `outputs/heatmap_lung_per_image.csv` | One row per model/method/test image: true and predicted class, error group, and heatmap energy inside the lung mask. |
+| `outputs/heatmap_lung_summary.csv` | Grouped heatmap summary (all, correct, wrong, Normal <-> Non-COVID) with mean +/- std. |
+| `outputs/heatmap_lung_summary.json` | Configuration and main heatmap summary. |
+| `outputs/heatmap_lung_summary.png` | Bar chart of lung-mask energy fraction by model and prediction outcome. |
+| `outputs/heatmap_examples_<model>.png` | Example heatmaps with the ground-truth lung contour. |
 
 ## 7. Data preparation and preprocessing
 
@@ -313,17 +330,17 @@ pip install -r requirements.txt
 
 No local GPU is needed. Training uses a free Kaggle GPU.
 
-1. Create a private Kaggle dataset (for example `covid19`) containing `dataset.py`, `train_classifier.py`, `preprocess_kaggle.py` and `manifest_clean.csv` (a `data/` folder is fine too; the scripts search for the files).
+1. Create a private Kaggle dataset (for example `covid19`) containing `dataset.py`, `train_classifier.py`, `preprocess_kaggle.py`, `heatmap_lung_check.py` and `manifest_clean.csv` (a `data/` folder is fine too; the scripts search for the files).
 2. Open the COVID-QU-Ex dataset page, click **New Notebook**, then **Add Input** and add `covid19`.
 3. Notebook settings: Accelerator **GPU T4 x2**, Internet **On** (pretrained weights are downloaded; Kaggle requires phone verification for this).
 4. Run the cells:
    ```
-   !pip install -q timm
+   !pip install -q timm grad-cam
    ```
    ```python
    import os
    for dp, dn, fn in os.walk("/kaggle/input"):
-       for name in ("train_classifier.py", "preprocess_kaggle.py"):
+       for name in ("train_classifier.py", "preprocess_kaggle.py", "heatmap_lung_check.py"):
            if name in fn:
                print(os.path.join(dp, name))
        if dp.count(os.sep) >= 5:
@@ -340,19 +357,36 @@ No local GPU is needed. Training uses a free Kaggle GPU.
 5. Optional: set environment variables in a cell **before** `%run` to choose a subset without editing the file:
    ```python
    import os
-   os.environ["MODELS"] = "convnext_tiny"     # comma-separated timm names
-   os.environ["SEEDS"] = "42"                 # default: 42,123,2024
-   os.environ["FREEZE_MODE"] = "gradual"      # none | head | gradual
+   os.environ["MODELS"] = "densenet201,maxvit_tiny_tf_224"  # main models
+   os.environ["SEEDS"] = "42,123,2024"                      # 3 seeds
+   os.environ["FREEZE_MODES"] = "head,gradual"              # none | head | gradual
+   os.environ["SELECT_METRIC"] = "normal_noncovid"          # keep the epoch with fewer Normal <-> Non-COVID errors
    ```
    The default run trains 4 models x 3 seeds in one session and writes the aggregate table automatically.
+
+   The next fine-tuning sweep uses **DenseNet201 and MaxViT-Tiny** as the main models, with `head` and `gradual` modes and `SELECT_METRIC=normal_noncovid`. ResNet50 and MobileNetV2 stay as comparison baselines. To compare against full fine-tuning in the same table, attach the Phase 1 `results_*.json` and `best_*.pt` files in `outputs/` (or run `FREEZE_MODES=none,head,gradual` with the same selection metric). The script prints a `NORMAL <-> NON-COVID FOCUS` table sorted by the combined error count; this is the selection metric, with accuracy and macro F1 as guardrails.
 6. For a background run use **Save Version -> Save & Run All (Commit)**. Read the TEST RESULTS block in the Logs tab and download files from the Output tab. The main files are `outputs/results_classifiers.csv` (mean +/- std over seeds) and `outputs/results_classifiers_runs.csv` (one row per seed).
 7. To rebuild the summary table without retraining (for example after downloading JSON files from several sessions), set `AGGREGATE_ONLY=1` before `%run`. The script then reads `outputs/results_*.json` and rewrites the two CSV tables.
+8. To run the lung-mask heatmap check, attach the checkpoint outputs from step 6 and run:
+   ```python
+   import os
+   os.environ["MODELS"] = "resnet50,densenet201,maxvit_tiny_tf_224,mobilenetv2_100"
+   os.environ["SEED"] = "42"
+   os.environ["METHODS"] = "gradcam"          # add gradcam++,scorecam for the method comparison
+   os.environ["MAX_IMAGES"] = "0"             # 0 = full test split
+   os.environ["CHECKPOINT_DIR"] = "/kaggle/working/outputs"
+   ```
+   ```
+   %run "/kaggle/input/<code-dataset>/heatmap_lung_check.py"
+   ```
+   If the checkpoints live in an attached input dataset, point `CHECKPOINT_DIR` at that folder. Score-CAM is slow; use `MAX_IMAGES=200` for a first Score-CAM pass.
 
 Settings (top of the file or environment variables):
 
 | Run | `MODELS` | `BATCH` | Other |
 |---|---|---|---|
 | Phase 1 comparison | all four | 64 / 32 / 32 / 128 | `SEEDS=42,123,2024`, `FREEZE_MODE=none` |
+| Main fine-tuning sweep | `densenet201,maxvit_tiny_tf_224` | 32 / 32 | `FREEZE_MODES=head,gradual`, `SELECT_METRIC=normal_noncovid`, `SEEDS=42,123,2024` |
 | ResNet50 (2016) | `resnet50` | 64 | defaults |
 | DenseNet201 (2017) | `densenet201` | 32 | defaults |
 | MaxViT-Tiny (2022) | `maxvit_tiny_tf_224` | 32 | defaults |
@@ -360,8 +394,9 @@ Settings (top of the file or environment variables):
 | Limited data | any | 16 / 32 / 64 | `TRAIN_FRACTION` = 0.01 / 0.05 / 0.10, more epochs |
 | Frozen backbone | any | 64 | `FREEZE_MODE=head`, `LR=1e-3` |
 | Gradual unfreeze | any | 64 | `FREEZE_MODE=gradual`, `FREEZE_EPOCHS=2`, `GRADUAL_EPOCHS=2` |
+| Heatmap check | all four | 8 | `SEED=42`, `METHODS=gradcam`, `CHECKPOINT_DIR=...` (add `SELECT_METRIC` if using error-selected checkpoints) |
 
-Protocol: the validation split selects the best epoch; the test split is evaluated once at the end and never used for tuning. Every trained result reported in the README must come from 3 seeds and be shown as mean +/- std.
+Protocol: the validation split selects the best epoch; the test split is evaluated once at the end and never used for tuning. Every trained result reported in the README must come from 3 seeds and be shown as mean +/- std. For the fine-tuning ablation, the checkpoint is selected by the combined `Normal -> Non-COVID` + `Non-COVID -> Normal` validation error count (`SELECT_METRIC=normal_noncovid`); accuracy and macro F1 are guardrails, not the target.
 
 ## 10. Results
 
@@ -420,6 +455,12 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
  [   9   78 2053]]
 ```
 
+### Next measurements (scripts ready, Kaggle runs pending)
+
+**Fine-tuning for Normal <-> Non-COVID errors.** The next sweep uses DenseNet201 and MaxViT-Tiny as the main models with `FREEZE_MODES=head,gradual`, `SELECT_METRIC=normal_noncovid` and 3 seeds each; ResNet50 and MobileNetV2 remain comparison baselines. The primary metric is the combined `Normal -> Non-COVID` + `Non-COVID -> Normal` error count, not accuracy. No results are reported until the runs finish.
+
+**Lung-mask heatmap check.** `heatmap_lung_check.py` runs Grad-CAM, Grad-CAM++ and Score-CAM on the test split for all four checkpoints and reports the fraction of heatmap energy inside the ground-truth lung mask, split by correct vs wrong predictions and by the two Normal <-> Non-COVID error directions. Two models with very similar accuracy can still differ in whether their heatmaps actually fall on the lungs; this check is designed to measure that. No results are reported yet.
+
 **Model weights** are too large for git (over 100 MB). They are shared through a GitHub Release or a Drive link; ask the repository owner.
 
 ## 11. Project status and roadmap
@@ -429,13 +470,13 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
 - [x] Phase 1 training script: 4 models, 3 seeds, per-class metrics, parameters, inference time, results CSV
 - [x] Earlier baseline: ConvNeXt-Tiny, seed 42 (96.61%, preliminary single-seed result)
 - [x] Phase 1 runs: ResNet50, DenseNet201, MaxViT-Tiny, MobileNetV2 (3 seeds each; best mean 96.62%)
-- [ ] Fine-tuning ablations: frozen backbone and gradual unfreezing
+- [ ] Fine-tuning ablation: `head` and `gradual` on DenseNet201 and MaxViT-Tiny, judged by Normal <-> Non-COVID errors (next)
 - [ ] Limited-data runs (accuracy vs. training-set size)
 - [ ] Ablations: CLAHE on/off; lung-masked images (background removed)
 - [ ] Lung segmentation model (`lung_seg`)
 - [ ] Infection segmentation model (`infection_seg`, COVID-19 masks only)
-- [ ] Explanation methods: Grad-CAM, Score-CAM and at least one more
-- [ ] Lung-overlap metric and infection-overlap metric
+- [ ] Explanation methods: Grad-CAM, Grad-CAM++, Score-CAM (script ready; Kaggle run pending)
+- [ ] Lung-overlap metric and infection-overlap metric (lung-mask part implemented; Kaggle run pending)
 - [ ] Web app in `app/`
 - [ ] Final report
 
@@ -445,6 +486,8 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
 - Infection masks exist only for COVID-19, so infection-overlap evaluation covers COVID-19 only.
 - Non-COVID is a mixed class (viral and bacterial pneumonia).
 - The data pools several sources; brightness differences between classes suggest possible source shortcuts.
+- The lung-mask heatmap check measures where explanation energy falls. A high inside-lung fraction does not prove that the model uses clinically relevant evidence, only that its heatmap is not mostly outside the lungs.
+- The heatmap check uses the ground-truth lung masks for measurement; it is not an evaluation of the segmentation model.
 - **Results come from one dataset (COVID-QU-Ex) unless the external ChestX-ray14 check is completed.** The official test split is from the same distribution, so it is not an external validation.
 - Any result from a single run is preliminary. The Phase 1 comparison is reported as the mean +/- std over 3 seeds; the earlier ConvNeXt-Tiny baseline is still a single-seed result.
 - **This is a research and coursework project, not a medical device.** It must not be used for diagnosis or treatment decisions.
