@@ -19,11 +19,30 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-if HERE not in sys.path:
-    sys.path.insert(0, HERE)
+KAGGLE_INPUT = os.environ.get("KAGGLE_INPUT", "/kaggle/input")
 
-from train_classifier import find_dataset_root, find_file  # noqa: E402
+
+def find_file(name, base=None, max_depth=6):
+    """Return the folder that contains 'name' under the Kaggle input folder."""
+    base = base or KAGGLE_INPUT
+    for dp, dn, fn in os.walk(base):
+        if name in fn:
+            return dp
+        if dp[len(base):].count(os.sep) >= max_depth:
+            dn[:] = []
+    raise FileNotFoundError(f"{name} not found under {base}. Did you add it as an Input?")
+
+
+def find_dataset_root(base=None, max_depth=6):
+    """Return the folder that contains the original nested COVID-QU-Ex layout."""
+    base = base or KAGGLE_INPUT
+    key = "Lung Segmentation Data"
+    for dp, dn, _ in os.walk(base):
+        if key in dn and os.path.isdir(os.path.join(dp, key, key)):
+            return dp
+        if dp[len(base):].count(os.sep) >= max_depth:
+            dn[:] = []
+    raise FileNotFoundError("covidqu dataset not found. Add it as an Input in the notebook.")
 
 
 def main():
