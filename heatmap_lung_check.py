@@ -56,6 +56,8 @@ MODELS = [m.strip() for m in os.environ.get(
 SEED = int(os.environ.get("SEED", "42"))
 FREEZE_MODE = os.environ.get("FREEZE_MODE", "none").strip().lower()
 SELECT_METRIC = os.environ.get("SELECT_METRIC", "accuracy").strip().lower()
+# must match the INPUT_MODE the checkpoints were trained with: full | lung_masked | lung_crop
+INPUT_MODE = os.environ.get("INPUT_MODE", "full").strip().lower()
 METHODS = [m.strip().lower() for m in
            os.environ.get("METHODS", "gradcam").split(",") if m.strip()]
 MAX_IMAGES = int(os.environ.get("MAX_IMAGES", "0"))  # 0 = all test images
@@ -183,6 +185,8 @@ def checkpoint_tag(model_name, seed, freeze_mode):
         tag += "_clahe"
     if SELECT_METRIC != "accuracy":
         tag += f"_sel{SELECT_METRIC}"
+    if INPUT_MODE != "full":
+        tag += f"_{INPUT_MODE}"
     return tag
 
 
@@ -203,6 +207,7 @@ def find_checkpoint(model_name, seed, freeze_mode):
         if (r.get("model") == model_name and int(r.get("seed", -1)) == seed
                 and r.get("freeze_mode") == freeze_mode
                 and r.get("select_metric", "accuracy") == SELECT_METRIC
+                and r.get("input_mode", "full") == INPUT_MODE
                 and bool(r.get("clahe", False)) == USE_CLAHE
                 and float(r.get("train_fraction", 1.0)) == 1.0):
             candidates = [Path(r.get("checkpoint", "")), CHECKPOINT_DIR / Path(r.get("checkpoint", "")).name]
@@ -231,7 +236,7 @@ def make_smoke_checkpoint(model_name, seed, freeze_mode):
     ckpt = CHECKPOINT_DIR / f"best_{tag}.pt"
     torch.save(model.state_dict(), ckpt)
     result = {"model": model_name, "seed": seed, "freeze_mode": freeze_mode,
-              "select_metric": SELECT_METRIC, "clahe": USE_CLAHE,
+              "select_metric": SELECT_METRIC, "input_mode": INPUT_MODE, "clahe": USE_CLAHE,
               "train_fraction": 1.0, "tag": tag,
               "checkpoint": str(ckpt)}
     (CHECKPOINT_DIR / f"results_{tag}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -310,6 +315,9 @@ def main():
     except ImportError:
         raise SystemExit("grad-cam is not installed. Run: pip install grad-cam")
 
+    if INPUT_MODE not in {"full", "lung_masked", "lung_crop"}:
+        raise ValueError(f"INPUT_MODE must be full, lung_masked or lung_crop, got {INPUT_MODE!r}")
+
     for method in METHODS:
         if method not in {"gradcam", "gradcam++", "scorecam"}:
             raise ValueError(f"unknown method {method!r}; use gradcam, gradcam++ or scorecam")
@@ -338,7 +346,7 @@ def main():
         print("WARNING: no GPU found. Heatmap generation will be slow.")
 
     print(f"models    : {MODELS}")
-    print(f"seed      : {SEED} | mode {FREEZE_MODE} | select {SELECT_METRIC} | methods {METHODS}")
+    print(f"seed      : {SEED} | mode {FREEZE_MODE} | select {SELECT_METRIC} | input {INPUT_MODE} | methods {METHODS}")
     print(f"images    : {'all test images' if MAX_IMAGES == 0 else MAX_IMAGES} | img {IMG}")
 
     all_rows = []
@@ -362,7 +370,7 @@ def main():
 
         ds = CXRDataset(manifest=manifest, root=root, split="test", dataset="lung_seg",
                         layout=layout, train=False, img_size=IMG, use_clahe=USE_CLAHE,
-                        return_masks=True)
+                        return_masks=True, input_mode=INPUT_MODE)
         if MAX_IMAGES and MAX_IMAGES < len(ds):
             # balanced subset so the result is not dominated by one class
             per_class = max(1, MAX_IMAGES // 3)
@@ -507,7 +515,7 @@ def main():
         ["all", "correct", "wrong", "normal_as_noncovid", "noncovid_as_normal"])]
     payload = {
         "config": {"models": MODELS, "seed": SEED, "freeze_mode": FREEZE_MODE,
-                   "select_metric": SELECT_METRIC,
+                   "select_metric": SELECT_METRIC, "input_mode": INPUT_MODE,
                    "methods": METHODS, "max_images": MAX_IMAGES, "img": IMG,
                    "use_clahe": USE_CLAHE},
         "summary": main_summary.to_dict(orient="records"),
@@ -544,7 +552,7 @@ def main():
             ax.set_title(method)
             ax.legend(title="prediction", fontsize=8)
             ax.tick_params(axis="x", rotation=20)
-        fig.suptitle(f"Lung-mask heatmap check | seed {SEED}", fontsize=12)
+        fig.suptitle(f"Lung-mask heatmap check | seed {SEED} | input {INPUT_MODE}", fontsize=12)
         plt.tight_layout()
         plt.savefig(OUT / "heatmap_lung_summary.png", dpi=120)
         plt.close(fig)

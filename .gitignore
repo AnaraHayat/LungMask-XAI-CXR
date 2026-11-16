@@ -28,3 +28,7 @@ data/*
 !app/.gitkeep
 !models/.gitkeep
 !outputs/.gitkeep
+
+# raw Kaggle download folders (weights and duplicate outputs); use outputs/lung_masked/ and outputs/heatmap_phase1/ instead
+outputs/heatmap_results/
+outputs/lung_masked_results/

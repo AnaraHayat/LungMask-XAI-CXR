@@ -51,9 +51,9 @@ We classify chest X-rays into **COVID-19**, **Non-COVID pneumonia** and **Normal
 | O1 | Build a clean, reproducible data pipeline for COVID-QU-Ex | Done |
 | O2 | Train and compare modern classifiers (ResNet50, DenseNet201, MaxViT, MobileNetV2) | Done - 4 models x 3 seeds; best mean 96.62% (MaxViT-Tiny) |
 | O3 | Train lung and infection segmentation models | Planned |
-| O4 | Compare several explanation methods (Grad-CAM, Score-CAM, others) on the same model | In progress - `heatmap_lung_check.py` supports Grad-CAM, Grad-CAM++ and Score-CAM |
-| O5 | Quantify explanations: fraction of heatmap energy inside the lung mask, and overlap with the infection mask (COVID-19 only) | In progress - lung-mask energy fraction implemented; Kaggle run pending |
-| O6 | Test for image-source shortcuts (full image vs. lung-masked image) | Planned |
+| O4 | Compare several explanation methods (Grad-CAM, Score-CAM, others) on the same model | In progress - Grad-CAM lung-mask check done on all four Phase 1 checkpoints (seed 123); Grad-CAM++/Score-CAM pending |
+| O5 | Quantify explanations: fraction of heatmap energy inside the lung mask, and overlap with the infection mask (COVID-19 only) | In progress - lung-mask energy fraction measured for Grad-CAM; infection-mask overlap pending |
+| O6 | Test for image-source shortcuts (full image vs. lung-masked image) | In progress - full vs lung-masked input run on DenseNet201/MaxViT-Tiny (single seed); background-only input pending |
 | O7 | Deliver a small web app | Planned |
 
 The gaps we address, as we read the two reference papers (our own reading, not claims by the authors): explanations are judged only visually; only one explanation method per paper; the provided lung masks are not used to verify explanations; no outside test; no usable tool.
@@ -80,8 +80,8 @@ flowchart LR
 | Classifier | Predicts COVID-19 / Non-COVID / Normal with a confidence value | Implemented and compared (ResNet50, DenseNet201, MaxViT, MobileNetV2; 3 seeds each) |
 | Lung segmentation | Draws the lung area on the X-ray | Planned |
 | Infection segmentation | Marks infected regions and reports the share of lung affected (reliable for COVID-19 only) | Planned |
-| Explanation | Heatmaps showing where the classifier looked | Implemented (`heatmap_lung_check.py`); Kaggle run pending |
-| Lung-overlap check | Share of heatmap inside the lungs; warns when it is low | Planned |
+| Explanation | Heatmaps showing where the classifier looked | Implemented (`heatmap_lung_check.py`); Grad-CAM check done, Grad-CAM++/Score-CAM pending |
+| Lung-overlap check | Share of heatmap inside the lungs; warns when it is low | Implemented for classifier heatmaps; results in section 10 |
 | Web app | Upload, predict, show all outputs | Planned |
 
 ## 4. Dataset
@@ -196,7 +196,7 @@ Decodes **every** image and mask and flags problems: `corrupt`, `wrong_size`, `w
 - **Run:** `python src/clean_data.py`
 
 #### `dataset.py`
-The PyTorch `Dataset` (`CXRDataset`) and the whole preprocessing pipeline (see section 7). It works locally (`layout="local"`) and on Kaggle (`layout="kaggle"`, original nested folders), and can also return lung and infection masks for evaluation. Running it directly performs a self-test.
+The PyTorch `Dataset` (`CXRDataset`) and the whole preprocessing pipeline (see section 7). It works locally (`layout="local"`) and on Kaggle (`layout="kaggle"`, original nested folders), can return lung and infection masks for evaluation, and supports `input_mode="full"`, `"lung_masked"` (outside the lung mask set to black) or `"lung_crop"` (cropped to the lung bounding box). Running it directly performs a self-test.
 - **Input:** `manifest_clean.csv`
 - **Output:** tensors; `outputs/preprocess_check.png` (self-test)
 - **Run:** `python src/dataset.py`
@@ -212,23 +212,23 @@ Trains and evaluates one or more `timm` classifiers on Kaggle and finds the data
 - **Models (default):** `resnet50`, `densenet201`, `maxvit_tiny_tf_224`, `mobilenetv2_100`
 - **Seeds (default):** `42, 123, 2024` (3 seeds per model; the results table reports mean +/- std)
 - **Fine-tuning modes:** `none` (full fine-tuning), `head` (classifier only), or `gradual` (head -> last stage(s) -> all, at a lower LR). `FREEZE_MODES` accepts a comma-separated list such as `head,gradual`, so one session can run several modes.
-- **Options (top of the file or environment variables):** `MODELS`, `SEEDS`, `BATCH`, `EPOCHS`, `LR`, `USE_CLAHE`, `TRAIN_FRACTION`, `FREEZE_MODE`, `FREEZE_MODES`, `FREEZE_EPOCHS`, `GRADUAL_EPOCHS`, `GRADUAL_STAGES`, `SELECT_METRIC`, `PATIENCE`
+- **Options (top of the file or environment variables):** `MODELS`, `SEEDS`, `BATCH`, `EPOCHS`, `LR`, `USE_CLAHE`, `TRAIN_FRACTION`, `FREEZE_MODE`, `FREEZE_MODES`, `FREEZE_EPOCHS`, `GRADUAL_EPOCHS`, `GRADUAL_STAGES`, `SELECT_METRIC`, `INPUT_MODE`, `PATIENCE`
 - **Per-run output:** `best_<TAG>.pt`, `history_<TAG>.csv`, `results_<TAG>.json` (per-class precision/recall/F1, confusion matrix, macro AUC, parameter count, inference time per image, checkpoint path), `curves_<TAG>.png`
 - **Aggregate output:** `outputs/results_classifiers_runs.csv` (one row per model/seed) and `outputs/results_classifiers.csv` (mean +/- std over seeds, including the combined Normal <-> Non-COVID error count)
 - **Run:** see section 9
 
-`<TAG>` is built from the settings, for example `resnet50_seed42_frac1.0_none`, so runs never overwrite each other. When `SELECT_METRIC` is not `accuracy`, the tag ends with `_sel<metric>` (for example `..._head_selnormal_noncovid`). The test split is touched only once per run, after the best validation epoch is selected. The JSON also stores the two specific error counts (`Normal -> Non-COVID` and `Non-COVID -> Normal`) because that is where most mistakes occur. The aggregate table adds `normal_noncovid_total_mean/std`, and the script prints a `NORMAL <-> NON-COVID FOCUS` table sorted by that count.
+`<TAG>` is built from the settings, for example `resnet50_seed42_frac1.0_none`, so runs never overwrite each other. When `SELECT_METRIC` is not `accuracy`, the tag ends with `_sel<metric>` (for example `..._head_selnormal_noncovid`); when `INPUT_MODE` is not `full`, it ends with `_lung_masked` or `_lung_crop`. The test split is touched only once per run, after the best validation epoch is selected. The JSON also stores the two specific error counts (`Normal -> Non-COVID` and `Non-COVID -> Normal`) because that is where most mistakes occur. The aggregate table adds `normal_noncovid_total_mean/std`, and the script prints a `NORMAL <-> NON-COVID FOCUS` table sorted by that count.
 
 The default `SELECT_METRIC=accuracy` reproduces Phase 1. Set `SELECT_METRIC=normal_noncovid` for the error-focused fine-tuning sweep: the checkpoint with the lowest combined Normal <-> Non-COVID validation error count is kept, with accuracy as the tie-breaker. `SELECT_METRIC=macro_f1` is also available. The selection metric is saved in the JSON and in the aggregate table, so accuracy-selected and error-selected runs can coexist in one output folder.
 
 #### `heatmap_lung_check.py` (Phase 3/4)
 Loads the best classifier checkpoints and measures whether the explanation heatmaps actually fall inside the lungs. It runs Grad-CAM, Grad-CAM++ and/or Score-CAM, uses the ground-truth lung mask from COVID-QU-Ex, and reports the fraction of non-negative heatmap energy inside the lung mask. Results are split by correct vs wrong predictions and by the two Normal <-> Non-COVID error directions.
 - **Input:** `outputs/best_<TAG>.pt` + `results_<TAG>.json` from Phase 1 or the fine-tuning sweep, and the test split with lung masks
-- **Options:** `MODELS`, `SEED`, `FREEZE_MODE`, `SELECT_METRIC`, `METHODS` (`gradcam,gradcam++,scorecam`), `MAX_IMAGES` (0 = all), `IMG`, `USE_CLAHE`, `OUT_DIR`, `CHECKPOINT_DIR`
-- **Output:** `outputs/heatmap_lung_per_image.csv`, `outputs/heatmap_lung_summary.csv`, `outputs/heatmap_lung_summary.json`, `outputs/heatmap_lung_summary.png`, and `outputs/heatmap_examples_<model>.png`
+- **Options:** `MODELS`, `SEED`, `FREEZE_MODE`, `SELECT_METRIC`, `INPUT_MODE`, `METHODS` (`gradcam,gradcam++,scorecam`), `MAX_IMAGES` (0 = all), `IMG`, `USE_CLAHE`, `OUT_DIR`, `CHECKPOINT_DIR`
+- **Output:** `heatmap_lung_per_image.csv`, `heatmap_lung_summary.csv`, `heatmap_lung_summary.json`, `heatmap_lung_summary.png`, and `heatmap_examples_<model>.png` under `OUT_DIR`; the committed Phase 1 run is in `outputs/heatmap_phase1/`.
 - **Run on Kaggle:** `%run /kaggle/input/<code-dataset>/heatmap_lung_check.py` (needs `grad-cam`; see section 9)
 
-The script explains the **predicted** class, because the question is where the model looked when it made its decision. Score-CAM is much slower than Grad-CAM; use `MAX_IMAGES` (for example 200) for a first Score-CAM pass.
+The script explains the **predicted** class, because the question is where the model looked when it made its decision. Score-CAM is much slower than Grad-CAM; use `MAX_IMAGES` (for example 200) for a first Score-CAM pass. `INPUT_MODE` must match the checkpoint: use `full` for the Phase 1 models and `lung_masked` for a model trained on masked input.
 
 ### Other files
 
@@ -245,11 +245,17 @@ The script explains the **predicted** class, because the question is where the m
 | `outputs/preprocessing_kaggle.png` | Same check on the Kaggle data (made by `preprocess_kaggle.py`). |
 | `outputs/results_classifiers.csv` | Phase 1/fine-tuning summary table: mean +/- std over seeds, selection metric, per-class F1, parameters, inference time, Normal/Non-COVID errors. |
 | `outputs/results_classifiers_runs.csv` | One row per model/seed run, including the selection metric and checkpoint path. |
-| `outputs/heatmap_lung_per_image.csv` | One row per model/method/test image: true and predicted class, error group, and heatmap energy inside the lung mask. |
-| `outputs/heatmap_lung_summary.csv` | Grouped heatmap summary (all, correct, wrong, Normal <-> Non-COVID) with mean +/- std. |
-| `outputs/heatmap_lung_summary.json` | Configuration and main heatmap summary. |
-| `outputs/heatmap_lung_summary.png` | Bar chart of lung-mask energy fraction by model and prediction outcome. |
-| `outputs/heatmap_examples_<model>.png` | Example heatmaps with the ground-truth lung contour. |
+| `outputs/heatmap_phase1/heatmap_lung_per_image.csv` | One row per model/method/test image: true and predicted class, error group, and heatmap energy inside the lung mask. |
+| `outputs/heatmap_phase1/heatmap_lung_summary.csv` | Grouped heatmap summary (all, correct, wrong, Normal <-> Non-COVID) with mean +/- std. |
+| `outputs/heatmap_phase1/heatmap_lung_summary.json` | Configuration and main heatmap summary. |
+| `outputs/heatmap_phase1/heatmap_lung_summary.png` | Bar chart of lung-mask energy fraction by model and prediction outcome. |
+| `outputs/heatmap_phase1/heatmap_examples_<model>.png` | Example heatmaps with the ground-truth lung contour. |
+| `outputs/lung_masked/results_classifiers.csv` | Aggregate table for the lung-masked input run (currently one seed per model). |
+| `outputs/lung_masked/results_classifiers_runs.csv` | One row per lung-masked run (seed 123, DenseNet201 and MaxViT-Tiny). |
+| `outputs/lung_masked/results_*.json` | Full per-run metrics and configuration for the lung-masked runs. |
+| `outputs/lung_masked/history_*.csv`, `curves_*.png` | Training history and curves for the lung-masked runs. |
+| `outputs/lung_masked/comparison_vs_full_seed123.csv` | Same-seed full-image vs lung-masked comparison, including accuracy, per-class recall, and error counts. |
+| `outputs/lung_masked/comparison_vs_full_seed123.png` | Accuracy and Normal <-> Non-COVID error comparison for the same run. |
 
 ## 7. Data preparation and preprocessing
 
@@ -361,8 +367,9 @@ No local GPU is needed. Training uses a free Kaggle GPU.
    os.environ["SEEDS"] = "42,123,2024"                      # 3 seeds
    os.environ["FREEZE_MODES"] = "head,gradual"              # none | head | gradual
    os.environ["SELECT_METRIC"] = "normal_noncovid"          # keep the epoch with fewer Normal <-> Non-COVID errors
+   os.environ["INPUT_MODE"] = "full"                        # full | lung_masked | lung_crop
    ```
-   The default run trains 4 models x 3 seeds in one session and writes the aggregate table automatically.
+   The default run trains 4 models x 3 seeds in one session and writes the aggregate table automatically. For the lung-masked ablation use `INPUT_MODE=lung_masked`, `FREEZE_MODES=none`, and `SELECT_METRIC=accuracy`; the checkpoint tags then end in `_lung_masked`.
 
    The next fine-tuning sweep uses **DenseNet201 and MaxViT-Tiny** as the main models, with `head` and `gradual` modes and `SELECT_METRIC=normal_noncovid`. ResNet50 and MobileNetV2 stay as comparison baselines. To compare against full fine-tuning in the same table, attach the Phase 1 `results_*.json` and `best_*.pt` files in `outputs/` (or run `FREEZE_MODES=none,head,gradual` with the same selection metric). The script prints a `NORMAL <-> NON-COVID FOCUS` table sorted by the combined error count; this is the selection metric, with accuracy and macro F1 as guardrails.
 6. For a background run use **Save Version -> Save & Run All (Commit)**. Read the TEST RESULTS block in the Logs tab and download files from the Output tab. The main files are `outputs/results_classifiers.csv` (mean +/- std over seeds) and `outputs/results_classifiers_runs.csv` (one row per seed).
@@ -373,19 +380,21 @@ No local GPU is needed. Training uses a free Kaggle GPU.
    os.environ["MODELS"] = "resnet50,densenet201,maxvit_tiny_tf_224,mobilenetv2_100"
    os.environ["SEED"] = "42"
    os.environ["METHODS"] = "gradcam"          # add gradcam++,scorecam for the method comparison
+   os.environ["INPUT_MODE"] = "full"          # full | lung_masked | lung_crop (must match the checkpoint)
    os.environ["MAX_IMAGES"] = "0"             # 0 = full test split
    os.environ["CHECKPOINT_DIR"] = "/kaggle/working/outputs"
    ```
    ```
    %run "/kaggle/input/<code-dataset>/heatmap_lung_check.py"
    ```
-   If the checkpoints live in an attached input dataset, point `CHECKPOINT_DIR` at that folder. Score-CAM is slow; use `MAX_IMAGES=200` for a first Score-CAM pass.
+   If the checkpoints live in an attached input dataset, point `CHECKPOINT_DIR` at that folder. Score-CAM is slow; use `MAX_IMAGES=200` for a first Score-CAM pass. The committed Phase 1 heatmap results use `SEED=123`; use that value to reproduce them.
 
 Settings (top of the file or environment variables):
 
 | Run | `MODELS` | `BATCH` | Other |
 |---|---|---|---|
 | Phase 1 comparison | all four | 64 / 32 / 32 / 128 | `SEEDS=42,123,2024`, `FREEZE_MODE=none` |
+| Lung-masked input ablation | `densenet201,maxvit_tiny_tf_224` | 32 / 32 | `INPUT_MODE=lung_masked`, `FREEZE_MODES=none`, `SELECT_METRIC=accuracy`, `SEEDS=42,123,2024` (seed 123 done) |
 | Main fine-tuning sweep | `densenet201,maxvit_tiny_tf_224` | 32 / 32 | `FREEZE_MODES=head,gradual`, `SELECT_METRIC=normal_noncovid`, `SEEDS=42,123,2024` |
 | ResNet50 (2016) | `resnet50` | 64 | defaults |
 | DenseNet201 (2017) | `densenet201` | 32 | defaults |
@@ -394,9 +403,9 @@ Settings (top of the file or environment variables):
 | Limited data | any | 16 / 32 / 64 | `TRAIN_FRACTION` = 0.01 / 0.05 / 0.10, more epochs |
 | Frozen backbone | any | 64 | `FREEZE_MODE=head`, `LR=1e-3` |
 | Gradual unfreeze | any | 64 | `FREEZE_MODE=gradual`, `FREEZE_EPOCHS=2`, `GRADUAL_EPOCHS=2` |
-| Heatmap check | all four | 8 | `SEED=42`, `METHODS=gradcam`, `CHECKPOINT_DIR=...` (add `SELECT_METRIC` if using error-selected checkpoints) |
+| Heatmap check | all four | 8 | `SEED=42`, `METHODS=gradcam`, `INPUT_MODE=full`, `CHECKPOINT_DIR=...` (add `SELECT_METRIC` if using error-selected checkpoints) |
 
-Protocol: the validation split selects the best epoch; the test split is evaluated once at the end and never used for tuning. Every trained result reported in the README must come from 3 seeds and be shown as mean +/- std. For the fine-tuning ablation, the checkpoint is selected by the combined `Normal -> Non-COVID` + `Non-COVID -> Normal` validation error count (`SELECT_METRIC=normal_noncovid`); accuracy and macro F1 are guardrails, not the target.
+Protocol: the validation split selects the best epoch; the test split is evaluated once at the end and never used for tuning. Every trained result reported in the main README tables must come from 3 seeds and be shown as mean +/- std. Single-seed runs are explicitly labelled preliminary and are not treated as final claims. For the fine-tuning ablation, the checkpoint is selected by the combined `Normal -> Non-COVID` + `Non-COVID -> Normal` validation error count (`SELECT_METRIC=normal_noncovid`); accuracy and macro F1 are guardrails, not the target.
 
 ## 10. Results
 
@@ -445,6 +454,58 @@ The Normal <-> Non-COVID pair is the dominant error for every model. MobileNetV2
 
 F1 and recall are taken from `outputs/results_classifiers.csv`; precision is computed from the per-run test blocks printed in the log. All values are rounded to 4 decimal places. `outputs/results_classifiers_runs.csv` has one row per seed, and each `results_<TAG>.json` stores the full per-run metrics (including precision).
 
+### Lung-mask heatmap check (Grad-CAM, seed 123)
+
+This check used the four Phase 1 checkpoints (`FREEZE_MODE=none`, `SELECT_METRIC=accuracy`, `INPUT_MODE=full`), explained the predicted class, and measured the share of non-negative Grad-CAM energy inside the ground-truth lung mask on all 6,788 test images. The mean lung area is **0.234**, so a heatmap spread uniformly over the image would put about 23.4% of its energy inside the lungs. This is a **single-seed check (seed 123)**, not a 3-seed result.
+
+| Model | Test accuracy (seed 123) | Inside-lung fraction | Excess over lung area | Ratio to lung area | Images above baseline |
+|---|---:|---:|---:|---:|---:|
+| ResNet50 | 0.9537 | **0.4006** | +0.1665 | 1.71x | 98.3% |
+| DenseNet201 | 0.9651 | **0.3558** | +0.1217 | 1.52x | 98.8% |
+| MaxViT-Tiny | 0.9670 | **0.3059** | +0.0718 | 1.31x | 67.3% |
+| MobileNetV2 | 0.9299 | **0.2787** | +0.0446 | 1.19x | 73.3% |
+
+All four models are above the uniform-heatmap baseline, but the ordering is not the accuracy ordering. ResNet50 has the highest inside-lung fraction even though it is less accurate than DenseNet201 and MaxViT-Tiny. DenseNet201 and MaxViT-Tiny are effectively tied on accuracy (0.9651 vs. 0.9670, a 0.19 percentage-point difference), yet DenseNet201 puts **5.0 percentage points more** of its heatmap energy inside the lungs (0.3558 vs. 0.3059). MobileNetV2 is only 4.5 points above the baseline. The example grids show MaxViT heat at image borders and below the diaphragm, while DenseNet201 and ResNet50 are more central.
+
+| Model | Normal -> Non-COVID | Non-COVID -> Normal | Other errors |
+|---|---:|---:|---:|
+| ResNet50 | 0.384 (n=65) | 0.395 (n=123) | 0.424 (n=123) |
+| DenseNet201 | 0.335 (n=83) | 0.339 (n=94) | 0.367 (n=60) |
+| MaxViT-Tiny | **0.182 (n=108)** | **0.433 (n=59)** | 0.423 (n=59) |
+| MobileNetV2 | 0.310 (n=112) | 0.276 (n=174) | 0.265 (n=191) |
+
+The two error directions are clearly asymmetric for MaxViT-Tiny. On Normal -> Non-COVID errors its heatmap is **below** the lung-area baseline for those images (0.182 vs. 0.225, excess **-0.043**), while Non-COVID -> Normal errors are strongly inside the lungs (0.433). That is consistent with a background shortcut on one error direction. DenseNet201 and ResNet50 are much more symmetric. With one seed and small error groups (n=59-108), this is a hypothesis for the 3-seed run, not a final claim.
+
+![Lung-mask heatmap summary](outputs/heatmap_phase1/heatmap_lung_summary.png)
+
+Example grids: [ResNet50](outputs/heatmap_phase1/heatmap_examples_resnet50.png), [DenseNet201](outputs/heatmap_phase1/heatmap_examples_densenet201.png), [MaxViT-Tiny](outputs/heatmap_phase1/heatmap_examples_maxvit_tiny_tf_224.png), [MobileNetV2](outputs/heatmap_phase1/heatmap_examples_mobilenetv2_100.png).
+
+### Lung-masked input ablation (preliminary, single seed)
+
+This run used `INPUT_MODE=lung_masked`, which sets everything outside the ground-truth lung mask to black before resizing and augmentation. It used the same protocol as Phase 1: full fine-tuning (`none`), at most 10 epochs, AdamW, cosine schedule, label smoothing 0.1, early stopping on validation **accuracy**, and seed 123. Only DenseNet201 and MaxViT-Tiny were run. The baseline is the seed-123 Phase 1 run for the same model and protocol, so this is a same-seed comparison.
+
+| Model | Input | Accuracy | Macro F1 | COVID-19 recall | Non-COVID recall | Normal recall |
+|---|---|---:|---:|---:|---:|---:|
+| DenseNet201 | Full image | 0.9651 | 0.9644 | 0.9829 | 0.9538 | 0.9570 |
+| DenseNet201 | Lung-masked | 0.9425 | 0.9422 | 0.9424 | 0.9401 | 0.9453 |
+| MaxViT-Tiny | Full image | 0.9670 | 0.9663 | 0.9804 | 0.9725 | 0.9463 |
+| MaxViT-Tiny | Lung-masked | 0.9427 | 0.9422 | 0.9537 | 0.9436 | 0.9294 |
+
+| Model | Input | Normal -> Non-COVID | Non-COVID -> Normal | Total Normal <-> Non-COVID | All test errors |
+|---|---|---:|---:|---:|---:|
+| DenseNet201 | Full image | 83 | 94 | 177 | 237 |
+| DenseNet201 | Lung-masked | 86 | 91 | 177 | 390 |
+| MaxViT-Tiny | Full image | 107 | 59 | 166 | 224 |
+| MaxViT-Tiny | Lung-masked | 120 | 67 | **187** | 389 |
+
+Both masked models lose about **2.3-2.4 accuracy points** and **2.2-2.4 macro-F1 points**. The drop is largest for COVID-19 recall (DenseNet201 -4.1 points, MaxViT-Tiny -2.7 points). MaxViT-Tiny also makes 21 more Normal <-> Non-COVID errors (166 -> 187), while DenseNet201's total is unchanged (177 -> 177) but its errors move: COVID-19 -> Non-COVID rises from 5 to 52, COVID-19 -> Normal from 36 to 86, and Non-COVID -> Normal falls from 94 to 91. Overall test errors rise from 237 to 390 for DenseNet201 and from 224 to 389 for MaxViT-Tiny. After masking, the two models are almost indistinguishable (0.9425 vs. 0.9427), so the small Phase 1 gap disappears.
+
+In this single-seed run, masking the background **does not improve** either accuracy or the error-focused metric; it makes both worse. That suggests the background/context is useful, or that the masks remove useful anatomy. It is not evidence that a background-only shortcut test is unnecessary; that test is still pending. Both runs used at most 10 epochs; the full-image MaxViT run early-stopped after epoch 7 while the masked run used all 10, so the training length differs slightly.
+
+![Lung-masked vs full image](outputs/lung_masked/comparison_vs_full_seed123.png)
+
+The comparison table is in `outputs/lung_masked/comparison_vs_full_seed123.csv`; the per-run JSONs are in `outputs/lung_masked/`. Seeds 42 and 2024 are still needed before this can be reported as a 3-seed mean +/- std result.
+
 ### Earlier ConvNeXt-Tiny baseline (single seed, not part of the comparison)
 
 An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 and 0.9956 macro AUC. It was not rerun with 3 seeds, so it is not part of the table above. Its confusion matrix was:
@@ -455,11 +516,13 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
  [   9   78 2053]]
 ```
 
-### Next measurements (scripts ready, Kaggle runs pending)
+### Completed measurements and next steps
 
 **Fine-tuning for Normal <-> Non-COVID errors.** The next sweep uses DenseNet201 and MaxViT-Tiny as the main models with `FREEZE_MODES=head,gradual`, `SELECT_METRIC=normal_noncovid` and 3 seeds each; ResNet50 and MobileNetV2 remain comparison baselines. The primary metric is the combined `Normal -> Non-COVID` + `Non-COVID -> Normal` error count, not accuracy. No results are reported until the runs finish.
 
-**Lung-mask heatmap check.** `heatmap_lung_check.py` runs Grad-CAM, Grad-CAM++ and Score-CAM on the test split for all four checkpoints and reports the fraction of heatmap energy inside the ground-truth lung mask, split by correct vs wrong predictions and by the two Normal <-> Non-COVID error directions. Two models with very similar accuracy can still differ in whether their heatmaps actually fall on the lungs; this check is designed to measure that. No results are reported yet.
+**Lung-mask heatmap check.** The Grad-CAM part is complete for the four Phase 1 checkpoints (seed 123); results are above. Grad-CAM++ and Score-CAM still need to be run with the same lung-mask metric. Two models with very similar accuracy can still differ in whether their heatmaps actually fall on the lungs; the Phase 1 check already shows that for DenseNet201 vs. MaxViT-Tiny.
+
+**Lung-masked input.** The single-seed DenseNet201/MaxViT-Tiny run is reported above. To turn it into a 3-seed result, run seeds 42 and 2024 with `INPUT_MODE=lung_masked`, `FREEZE_MODES=none`, `SELECT_METRIC=accuracy` and combine the JSONs. A background-only input run is still planned.
 
 **Model weights** are too large for git (over 100 MB). They are shared through a GitHub Release or a Drive link; ask the repository owner.
 
@@ -472,11 +535,14 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
 - [x] Phase 1 runs: ResNet50, DenseNet201, MaxViT-Tiny, MobileNetV2 (3 seeds each; best mean 96.62%)
 - [ ] Fine-tuning ablation: `head` and `gradual` on DenseNet201 and MaxViT-Tiny, judged by Normal <-> Non-COVID errors (next)
 - [ ] Limited-data runs (accuracy vs. training-set size)
-- [ ] Ablations: CLAHE on/off; lung-masked images (background removed)
+- [ ] Ablation: CLAHE on/off
+- [ ] Lung-masked input ablation, 3 seeds (single-seed DenseNet201/MaxViT-Tiny run done; preliminary)
+- [ ] Background-only input ablation
 - [ ] Lung segmentation model (`lung_seg`)
 - [ ] Infection segmentation model (`infection_seg`, COVID-19 masks only)
-- [ ] Explanation methods: Grad-CAM, Grad-CAM++, Score-CAM (script ready; Kaggle run pending)
-- [ ] Lung-overlap metric and infection-overlap metric (lung-mask part implemented; Kaggle run pending)
+- [x] Grad-CAM lung-mask check on all four Phase 1 checkpoints (seed 123)
+- [ ] Grad-CAM++ and Score-CAM comparison with the same lung-mask metric
+- [ ] Lung-overlap metric for the remaining explanation methods; infection-overlap metric
 - [ ] Web app in `app/`
 - [ ] Final report
 
@@ -488,8 +554,10 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
 - The data pools several sources; brightness differences between classes suggest possible source shortcuts.
 - The lung-mask heatmap check measures where explanation energy falls. A high inside-lung fraction does not prove that the model uses clinically relevant evidence, only that its heatmap is not mostly outside the lungs.
 - The heatmap check uses the ground-truth lung masks for measurement; it is not an evaluation of the segmentation model.
+- The heatmap results currently use Grad-CAM only, one seed (123), and one checkpoint per model. Grad-CAM++/Score-CAM and seed variance are still missing.
+- The lung-masked input ablation currently uses one seed (123), two models, and accuracy-based checkpoint selection. It is a preliminary comparison, not a 3-seed result.
 - **Results come from one dataset (COVID-QU-Ex) unless the external ChestX-ray14 check is completed.** The official test split is from the same distribution, so it is not an external validation.
-- Any result from a single run is preliminary. The Phase 1 comparison is reported as the mean +/- std over 3 seeds; the earlier ConvNeXt-Tiny baseline is still a single-seed result.
+- Any result from a single run is preliminary. The Phase 1 comparison is reported as the mean +/- std over 3 seeds; the earlier ConvNeXt-Tiny baseline, the heatmap check, and the lung-masked ablation are still single-seed results.
 - **This is a research and coursework project, not a medical device.** It must not be used for diagnosis or treatment decisions.
 
 ## 13. Related work

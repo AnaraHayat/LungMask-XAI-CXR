@@ -37,11 +37,16 @@ def to_kaggle_path(rel: str) -> str:
     return f"{d}/{d}/{_KAGGLE_SPLIT[sp]}/{cls}/{sub.replace('_', ' ')}/{name}"
 
 
+INPUT_MODES = ("full", "lung_masked", "lung_crop")
+
+
 class CXRDataset(Dataset):
     def __init__(self, manifest, root, split, dataset="lung_seg", layout="local",
                  train=False, img_size=224, use_clahe=False, hflip=False,
-                 return_masks=False):
+                 return_masks=False, input_mode="full"):
         assert not (train and return_masks), "masks are for evaluation only (no augmentation)"
+        assert input_mode in INPUT_MODES, f"input_mode must be one of {INPUT_MODES}"
+        self.input_mode = input_mode
         df = pd.read_csv(manifest)
         if "keep" in df.columns:  # manifest_clean.csv: drop flagged images
             df = df[df["keep"]]
@@ -63,10 +68,22 @@ class CXRDataset(Dataset):
     def _path(self, rel):
         return self.root / (to_kaggle_path(rel) if self.layout == "kaggle" else rel)
 
-    def _load_mask(self, rel):
+    def _lung_np(self, rel, hw):
+        """Lung mask as a boolean array with shape hw = (height, width)."""
+        if not isinstance(rel, str) or rel == "":
+            raise ValueError(f"input_mode='{self.input_mode}' needs a lung mask, but one is missing")
+        m = Image.open(self._path(rel)).convert("L").resize((hw[1], hw[0]), Image.NEAREST)
+        return np.array(m) > 0
+
+    def _load_mask(self, rel, box=None, hw=None):
         if not isinstance(rel, str) or rel == "":
             return torch.zeros(self.size, self.size)
-        m = Image.open(self._path(rel)).convert("L").resize((self.size, self.size), Image.NEAREST)
+        m = Image.open(self._path(rel)).convert("L")
+        if box is not None:  # lung_crop: cut the mask with the same box as the image
+            m = m.resize((hw[1], hw[0]), Image.NEAREST)
+            y0, y1, x0, x1 = box
+            m = m.crop((x0, y0, x1, y1))
+        m = m.resize((self.size, self.size), Image.NEAREST)
         return torch.from_numpy((np.array(m) > 0).astype(np.float32))
 
     def __len__(self):
@@ -75,14 +92,26 @@ class CXRDataset(Dataset):
     def __getitem__(self, i):
         r = self.df.iloc[i]
         gray = np.array(Image.open(self._path(r.image)).convert("L"))
+        hw, box = gray.shape, None
+        if self.input_mode != "full":
+            lung_np = self._lung_np(r.lung_mask, hw)
+            if self.input_mode == "lung_masked":
+                gray = np.where(lung_np, gray, 0).astype(np.uint8)   # outside lungs -> black
+            elif lung_np.any():                                       # lung_crop
+                ys, xs = np.where(lung_np)
+                my = int(0.05 * (ys.max() - ys.min() + 1))            # 5% margin
+                mx = int(0.05 * (xs.max() - xs.min() + 1))
+                box = (max(0, ys.min() - my), min(hw[0], ys.max() + 1 + my),
+                       max(0, xs.min() - mx), min(hw[1], xs.max() + 1 + mx))
+                gray = gray[box[0]:box[1], box[2]:box[3]]
         if self.use_clahe:
             # create it per call: cv2.CLAHE is not picklable for DataLoader workers
             gray = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
         img = self.tf(Image.fromarray(gray).convert("RGB"))
         if not self.return_masks:
             return img, int(r.label)
-        lung = self._load_mask(r.lung_mask)
-        inf = self._load_mask(r.infection_mask if isinstance(r.infection_mask, str) else "")
+        lung = self._load_mask(r.lung_mask, box, hw)
+        inf = self._load_mask(r.infection_mask if isinstance(r.infection_mask, str) else "", box, hw)
         return img, int(r.label), lung, inf
 
 

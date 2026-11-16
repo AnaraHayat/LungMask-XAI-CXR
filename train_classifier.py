@@ -86,6 +86,10 @@ FREEZE_EPOCHS = int(os.environ.get("FREEZE_EPOCHS", "2"))       # head-only epoc
 GRADUAL_EPOCHS = int(os.environ.get("GRADUAL_EPOCHS", "2"))     # last-stage epochs
 GRADUAL_STAGES = int(os.environ.get("GRADUAL_STAGES", "1"))     # how many stages to unfreeze first
 UNFREEZE_LR_MULT = float(os.environ.get("UNFREEZE_LR_MULT", "0.1"))
+
+# model input: "full" (whole X-ray), "lung_masked" (outside the lungs set to black)
+# or "lung_crop" (cropped to the lung bounding box). The last two use the lung masks.
+INPUT_MODE = os.environ.get("INPUT_MODE", "full").strip().lower()
 # ===================================================================
 
 
@@ -114,7 +118,6 @@ def set_seed(seed: int) -> None:
 
 
 KAGGLE_INPUT = os.environ.get("KAGGLE_INPUT", "/kaggle/input")
-
 
 def find_file(name, base=None, max_depth=6):
     """Return the folder that contains 'name' under the Kaggle input folder."""
@@ -327,6 +330,8 @@ def train_one(model_name, seed, freeze_mode, manifest, root, layout):
         tag += "_clahe"
     if SELECT_METRIC != "accuracy":
         tag += f"_sel{SELECT_METRIC}"
+    if INPUT_MODE != "full":
+        tag += f"_{INPUT_MODE}"
     batch = BATCH or BATCH_BY_MODEL.get(model_name, 32)
 
     print("\n" + "=" * 78)
@@ -334,7 +339,7 @@ def train_one(model_name, seed, freeze_mode, manifest, root, layout):
     print("=" * 78)
 
     kw = dict(manifest=manifest, root=root, dataset="lung_seg", layout=layout,
-              img_size=IMG, use_clahe=USE_CLAHE)
+              img_size=IMG, use_clahe=USE_CLAHE, input_mode=INPUT_MODE)
     ds_tr = CXRDataset(split="train", train=True, **kw)
     ds_va = CXRDataset(split="val", train=False, **kw)
     ds_te = CXRDataset(split="test", train=False, **kw)
@@ -449,7 +454,7 @@ def train_one(model_name, seed, freeze_mode, manifest, root, layout):
         "model": model_name, "seed": seed, "tag": tag,
         "freeze_mode": freeze_mode, "clahe": USE_CLAHE,
         "train_fraction": TRAIN_FRACTION, "batch": batch, "lr": LR,
-        "select_metric": SELECT_METRIC,
+        "select_metric": SELECT_METRIC, "input_mode": INPUT_MODE,
         "train_images": len(ds_tr), "val_images": len(ds_va), "test_images": len(ds_te),
         "epochs_run": len(history), "best_val_acc": best_acc,
         "best_val_normal_noncovid": best_nn,
@@ -525,6 +530,7 @@ def aggregate_results(out_dir):
         rows.append({
             "model": r["model"], "seed": r["seed"], "freeze_mode": r["freeze_mode"],
             "select_metric": r.get("select_metric", "accuracy"),
+            "input_mode": r.get("input_mode", "full"),
             "clahe": r["clahe"], "train_fraction": r["train_fraction"],
             "train_images": r["train_images"], "epochs_run": r["epochs_run"],
             "params_M": r["params_total"] / 1e6,
@@ -545,14 +551,15 @@ def aggregate_results(out_dir):
         print("no result JSON files found, nothing to aggregate")
         return
 
-    runs = pd.DataFrame(rows).sort_values(["model", "freeze_mode", "select_metric", "seed"])
+    runs = pd.DataFrame(rows).sort_values(["model", "input_mode", "freeze_mode", "select_metric", "seed"])
     runs.to_csv(Path(out_dir) / "results_classifiers_runs.csv", index=False)
 
     agg_rows = []
     for keys, g in runs.groupby(
-            ["model", "freeze_mode", "clahe", "train_fraction", "select_metric"], dropna=False):
-        model, mode, clahe, frac, select_metric = keys
-        row = {"model": model, "freeze_mode": mode, "select_metric": select_metric,
+            ["model", "freeze_mode", "clahe", "train_fraction", "select_metric", "input_mode"], dropna=False):
+        model, mode, clahe, frac, select_metric, input_mode = keys
+        row = {"model": model, "input_mode": input_mode, "freeze_mode": mode,
+               "select_metric": select_metric,
                "clahe": bool(clahe), "train_fraction": frac, "n_seeds": len(g),
                "train_images": int(g["train_images"].iloc[0]),
                "params_M": float(g["params_M"].iloc[0])}
@@ -569,35 +576,35 @@ def aggregate_results(out_dir):
         row["normal_noncovid_total_std"] = total_std
         agg_rows.append(row)
 
-    agg = pd.DataFrame(agg_rows).sort_values(["model", "freeze_mode", "select_metric"])
+    agg = pd.DataFrame(agg_rows).sort_values(["model", "input_mode", "freeze_mode", "select_metric"])
     agg.to_csv(Path(out_dir) / "results_classifiers.csv", index=False)
 
     print("\n================ SUMMARY (mean +/- std over seeds) ================")
-    show = agg[["model", "freeze_mode", "select_metric", "n_seeds", "train_images", "params_M",
+    show = agg[["model", "input_mode", "freeze_mode", "select_metric", "n_seeds", "train_images", "params_M",
                 "accuracy_mean", "accuracy_std", "macro_f1_mean", "macro_f1_std",
                 "macro_auc_mean", "macro_auc_std", "infer_ms_img_mean"]].copy()
-    show.columns = ["model", "mode", "select", "seeds", "train", "params_M",
+    show.columns = ["model", "input", "mode", "select", "seeds", "train", "params_M",
                     "acc", "acc_std", "f1", "f1_std", "auc", "auc_std", "ms/img"]
     print(show.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
 
     # The fine-tuning experiment is judged by the Normal <-> Non-COVID errors,
     # not by accuracy alone. Show both error directions and their sum.
     print("\n================ NORMAL <-> NON-COVID FOCUS ================")
-    focus = agg[["model", "freeze_mode", "select_metric", "n_seeds",
+    focus = agg[["model", "input_mode", "freeze_mode", "select_metric", "n_seeds",
                  "accuracy_mean", "macro_f1_mean",
                  "recall_noncovid_mean", "recall_normal_mean",
                  "normal_as_noncovid_mean", "noncovid_as_normal_mean",
                  "normal_noncovid_total_mean"]].copy()
-    focus = focus.sort_values(["model", "select_metric", "normal_noncovid_total_mean"])
-    focus.columns = ["model", "mode", "select", "seeds", "acc", "f1",
+    focus = focus.sort_values(["model", "input_mode", "select_metric", "normal_noncovid_total_mean"])
+    focus.columns = ["model", "input", "mode", "select", "seeds", "acc", "f1",
                      "recall_noncovid", "recall_normal",
                      "normal->noncovid", "noncovid->normal", "total"]
     print(focus.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
 
-    for (model, select_metric), g in agg.groupby(["model", "select_metric"]):
+    for (model, select_metric, input_mode), g in agg.groupby(["model", "select_metric", "input_mode"]):
         g = g.sort_values("normal_noncovid_total_mean")
         best = g.iloc[0]
-        print(f"\n{model} [{select_metric}]: lowest Normal<->Non-COVID error count -> "
+        print(f"\n{model} [{select_metric}, input {input_mode}]: lowest Normal<->Non-COVID error count -> "
               f"{best.freeze_mode} ({best.normal_noncovid_total_mean:.1f} errors, "
               f"acc {best.accuracy_mean:.4f})")
         base = g[g.freeze_mode == "none"]
@@ -624,6 +631,9 @@ def main():
     if SELECT_METRIC not in {"accuracy", "macro_f1", "normal_noncovid"}:
         raise ValueError("SELECT_METRIC must be accuracy, macro_f1 or normal_noncovid, "
                          f"got {SELECT_METRIC!r}")
+
+    if INPUT_MODE not in {"full", "lung_masked", "lung_crop"}:
+        raise ValueError(f"INPUT_MODE must be full, lung_masked or lung_crop, got {INPUT_MODE!r}")
 
     if SMOKE:
         manifest, root = make_fake_data()
@@ -652,6 +662,7 @@ def main():
     print(f"models   : {MODELS}")
     print(f"seeds    : {SEEDS}")
     print(f"modes    : {FREEZE_MODES} | select {SELECT_METRIC} | epochs {EPOCHS} | lr {LR} | img {IMG}")
+    print(f"input    : {INPUT_MODE}")
 
     failures = []
     for freeze_mode in FREEZE_MODES:
