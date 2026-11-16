@@ -33,3 +33,4 @@ data/*
 outputs/heatmap_results/
 outputs/lung_masked_results/
 outputs/lung_masked_all/
+outputs/finetune_head_lr1e3/
