@@ -256,6 +256,10 @@ The script explains the **predicted** class, because the question is where the m
 | `outputs/lung_masked/history_*.csv`, `curves_*.png` | Training history and curves for the lung-masked runs. |
 | `outputs/lung_masked/comparison_vs_full_seed123.csv` | Same-seed full-image vs lung-masked comparison, including accuracy, per-class recall, and error counts. |
 | `outputs/lung_masked/comparison_vs_full_seed123.png` | Accuracy and Normal <-> Non-COVID error comparison for the same run. |
+| `outputs/finetune_normal_noncovid/results_classifiers.csv` | Error-focused fine-tuning summary table (seed 123; `none`, `head`, `gradual`). |
+| `outputs/finetune_normal_noncovid/results_classifiers_runs.csv` | One row per fine-tuning run with test accuracy, Normal <-> Non-COVID counts and checkpoint path. |
+| `outputs/finetune_normal_noncovid/finetune_modes_summary.csv` | Derived accuracy and error deltas for each fine-tuning mode versus `none` and Phase 1. |
+| `outputs/finetune_normal_noncovid/finetune_modes.png` | Accuracy and Normal <-> Non-COVID error comparison for the three modes. |
 | `outputs/shortcut_test/shortcut_test.csv` | Full vs lungs-only vs background-only accuracy/F1 for the Phase 1 checkpoints. |
 | `outputs/shortcut_test/shortcut_test_summary.csv` | Derived shortcut-test deltas: full - lungs, background - lungs, background - chance. |
 | `outputs/shortcut_test/shortcut_test.png` | Bar chart of the shortcut test with the 1/3 chance line. |
@@ -398,7 +402,7 @@ Settings (top of the file or environment variables):
 |---|---|---|---|
 | Phase 1 comparison | all four | 64 / 32 / 32 / 128 | `SEEDS=42,123,2024`, `FREEZE_MODE=none` |
 | Lung-masked input ablation | `densenet201,maxvit_tiny_tf_224` | 32 / 32 | `INPUT_MODE=lung_masked`, `FREEZE_MODES=none`, `SELECT_METRIC=accuracy`, `SEEDS=42,123,2024` (seed 123 done) |
-| Main fine-tuning sweep | `densenet201,maxvit_tiny_tf_224` | 32 / 32 | `FREEZE_MODES=head,gradual`, `SELECT_METRIC=normal_noncovid`, `SEEDS=42,123,2024` |
+| Main fine-tuning sweep | `densenet201,maxvit_tiny_tf_224` | 32 / 32 | `FREEZE_MODES=none,head,gradual`, `SELECT_METRIC=normal_noncovid`, `SEEDS=42,123,2024` (seed 123 done); use `LR=1e-4` for `none`/`gradual` and `LR=1e-3` for `head` |
 | ResNet50 (2016) | `resnet50` | 64 | defaults |
 | DenseNet201 (2017) | `densenet201` | 32 | defaults |
 | MaxViT-Tiny (2022) | `maxvit_tiny_tf_224` | 32 | defaults |
@@ -510,6 +514,27 @@ In this single-seed run, masking the background **does not improve** either accu
 
 The comparison table is in `outputs/lung_masked/comparison_vs_full_seed123.csv`; the per-run JSONs are in `outputs/lung_masked/`. Additional seeds were lost during download, so this remains a single-seed (123) preliminary result; it is not a 3-seed mean +/- std result.
 
+### Fine-tuning modes for Normal <-> Non-COVID errors (preliminary, single seed)
+
+This sweep used DenseNet201 and MaxViT-Tiny on full images with seed 123, 10 epochs, and `SELECT_METRIC=normal_noncovid`: the checkpoint with the lowest combined validation `Normal -> Non-COVID` + `Non-COVID -> Normal` error count was kept, with accuracy as the tie-breaker. `none` is full fine-tuning, `head` freezes the backbone and trains the classifier only, and `gradual` trains the head first, then the last stage, then all layers.
+
+All three modes used `LR=1e-4`. The `head` run should be repeated at `LR=1e-3`, the value recommended for a frozen backbone; at `1e-4` it is undertrained, so that row is not yet a fair test of frozen features.
+
+| Model | Mode | Accuracy | Macro F1 | Normal -> Non-COVID | Non-COVID -> Normal | Total Normal <-> Non-COVID | Accuracy vs Phase 1 | Total vs Phase 1 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| DenseNet201 | none | **0.9623** | **0.9616** | 99 | 85 | **184** | -0.28 pp | +7 |
+| DenseNet201 | head | 0.8161 | 0.8153 | 157 | 195 | 352 | -14.89 pp | +175 |
+| DenseNet201 | gradual | 0.9573 | 0.9566 | 71 | 126 | 197 | -0.78 pp | +20 |
+| MaxViT-Tiny | none | **0.9670** | **0.9663** | 107 | 59 | **166** | 0.00 pp | 0 |
+| MaxViT-Tiny | head | 0.7350 | 0.7338 | 287 | 342 | 629 | -23.20 pp | +463 |
+| MaxViT-Tiny | gradual | 0.9439 | 0.9431 | 90 | 154 | 244 | -2.31 pp | +78 |
+
+Full fine-tuning (`none`) is the best mode for both models. The frozen backbone (`head`) collapses, and `gradual` recovers most of the accuracy but does not beat full fine-tuning. The error-focused checkpoint selection also does not reduce test errors: for DenseNet201, `none` reaches 184 Normal <-> Non-COVID errors versus 177 for the accuracy-selected Phase 1 checkpoint; for MaxViT-Tiny it is unchanged at 166. In this seed, the hypothesis that freezing or error-focused selection reduces Normal <-> Non-COVID errors is **not supported**. The useful conclusion is that full fine-tuning is necessary on this dataset, and that a checkpoint selected on a validation error count does not automatically generalize to the test split.
+
+![Fine-tuning modes](outputs/finetune_normal_noncovid/finetune_modes.png)
+
+The source table is `outputs/finetune_normal_noncovid/finetune_modes_summary.csv`. A fair comparison still needs `head` at `LR=1e-3`, and seeds 42/2024 for a 3-seed mean +/- std result.
+
 ### Background shortcut test (single seed, preliminary)
 
 This test evaluates the Phase 1 full-image checkpoints on three versions of the same 6,788 test images: the full image, **lungs only** (everything outside the ground-truth lung mask set to black), and **background only** (the lung region set to black). Chance is 1/3 = **0.333**. A background-only score far above chance means the model can classify from non-lung content such as borders, text markers, body shape or image source; a high lungs-only score means the lungs carry the diagnosis.
@@ -541,7 +566,7 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
 
 ### Completed measurements and next steps
 
-**Fine-tuning for Normal <-> Non-COVID errors.** The next sweep uses DenseNet201 and MaxViT-Tiny as the main models with `FREEZE_MODES=head,gradual`, `SELECT_METRIC=normal_noncovid` and 3 seeds each; ResNet50 and MobileNetV2 remain comparison baselines. The primary metric is the combined `Normal -> Non-COVID` + `Non-COVID -> Normal` error count, not accuracy. No results are reported until the runs finish.
+**Fine-tuning for Normal <-> Non-COVID errors.** The seed-123 sweep is reported above. Full fine-tuning (`none`) remains best; `head` and `gradual` do not cut the error count. The frozen-backbone run used `LR=1e-4`, while the settings table recommends `LR=1e-3`; rerun `head` at `1e-3` before treating it as a fair comparison. Seeds 42 and 2024 are still needed for a 3-seed result.
 
 **Lung-mask heatmap check.** The Grad-CAM part is complete for the four Phase 1 checkpoints (seed 123); results are above. Grad-CAM++ and Score-CAM still need to be run with the same lung-mask metric. Two models with very similar accuracy can still differ in whether their heatmaps actually fall on the lungs; the Phase 1 check already shows that for DenseNet201 vs. MaxViT-Tiny.
 
@@ -558,7 +583,8 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
 - [x] Phase 1 training script: 4 models, 3 seeds, per-class metrics, parameters, inference time, results CSV
 - [x] Earlier baseline: ConvNeXt-Tiny, seed 42 (96.61%, preliminary single-seed result)
 - [x] Phase 1 runs: ResNet50, DenseNet201, MaxViT-Tiny, MobileNetV2 (3 seeds each; best mean 96.62%)
-- [ ] Fine-tuning ablation: `head` and `gradual` on DenseNet201 and MaxViT-Tiny, judged by Normal <-> Non-COVID errors (next)
+- [x] Fine-tuning sweep, seed 123: `none`, `head`, `gradual` on DenseNet201 and MaxViT-Tiny (preliminary; `head` needs an `LR=1e-3` rerun)
+- [ ] Fine-tuning sweep, seeds 42 and 2024 (3-seed mean +/- std)
 - [ ] Limited-data runs (accuracy vs. training-set size)
 - [ ] Ablation: CLAHE on/off
 - [ ] Lung-masked input ablation, 3 seeds (single-seed DenseNet201/MaxViT-Tiny run done; preliminary)
@@ -582,10 +608,11 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
 - The heatmap check uses the ground-truth lung masks for measurement; it is not an evaluation of the segmentation model.
 - The heatmap results currently use Grad-CAM only, one seed (123), and one checkpoint per model. Grad-CAM++/Score-CAM and seed variance are still missing.
 - The lung-masked input ablation currently uses one seed (123), two models, and accuracy-based checkpoint selection. It is a preliminary comparison, not a 3-seed result.
+- The fine-tuning mode comparison is a single-seed (123) preliminary result. The frozen-backbone (`head`) run used `LR=1e-4`, while the recommended setting is `LR=1e-3`; its very low accuracy is therefore partly an optimisation artefact, not a clean test of frozen features.
 - The shortcut test evaluates full-image models on lungs-only and background-only inputs, which are out of distribution. The background-only score above chance is the main shortcut evidence; the lungs-only drop alone is not a clean measure of lung signal.
 - The shortcut test is currently a single-seed working result, and its exact checkpoint/seed metadata should be recorded with the generating script.
 - **Results come from one dataset (COVID-QU-Ex) unless the external ChestX-ray14 check is completed.** The official test split is from the same distribution, so it is not an external validation.
-- Any result from a single run is preliminary. The Phase 1 comparison is reported as the mean +/- std over 3 seeds; the earlier ConvNeXt-Tiny baseline, the heatmap check, the lung-masked ablation, and the shortcut test are still single-seed results.
+- Any result from a single run is preliminary. The Phase 1 comparison is reported as the mean +/- std over 3 seeds; the earlier ConvNeXt-Tiny baseline, the heatmap check, the lung-masked ablation, the fine-tuning sweep, and the shortcut test are still single-seed results.
 - **This is a research and coursework project, not a medical device.** It must not be used for diagnosis or treatment decisions.
 
 ## 13. Related work

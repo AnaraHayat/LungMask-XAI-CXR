@@ -1,0 +1,68 @@
+{
+  "model": "densenet201",
+  "seed": 123,
+  "tag": "densenet201_seed123_frac1.0_none_selnormal_noncovid",
+  "freeze_mode": "none",
+  "clahe": false,
+  "train_fraction": 1.0,
+  "batch": 32,
+  "lr": 0.0001,
+  "select_metric": "normal_noncovid",
+  "input_mode": "full",
+  "train_images": 21715,
+  "val_images": 5417,
+  "test_images": 6788,
+  "epochs_run": 10,
+  "best_val_acc": 0.9486800812257707,
+  "best_val_normal_noncovid": 231,
+  "params_total": 18098691,
+  "params_trainable": 18098691,
+  "inference_ms_per_image": 5.919366806249116,
+  "test": {
+    "accuracy": 0.9622863877430761,
+    "macro_f1": 0.9616159076013947,
+    "macro_auc": 0.9944804119520056,
+    "loss": 0.36472880929866536
+  },
+  "per_class": {
+    "COVID-19": {
+      "precision": 0.9919525624735281,
+      "recall": 0.9778705636743215,
+      "f1-score": 0.9848612279226241,
+      "support": 2395
+    },
+    "Non-COVID": {
+      "precision": 0.9531388152077808,
+      "recall": 0.9569462938304483,
+      "f1-score": 0.9550387596899225,
+      "support": 2253
+    },
+    "Normal": {
+      "precision": 0.9394919168591224,
+      "recall": 0.9504672897196261,
+      "f1-score": 0.9449477351916377,
+      "support": 2140
+    }
+  },
+  "confusion_matrix": [
+    [
+      2342,
+      7,
+      46
+    ],
+    [
+      12,
+      2156,
+      85
+    ],
+    [
+      7,
+      99,
+      2034
+    ]
+  ],
+  "normal_as_noncovid": 99,
+  "noncovid_as_normal": 85,
+  "checkpoint": "/kaggle/working/outputs/finetune_normal_noncovid/best_densenet201_seed123_frac1.0_none_selnormal_noncovid.pt",
+  "timestamp": "2026-11-16 18:27:47"
+}

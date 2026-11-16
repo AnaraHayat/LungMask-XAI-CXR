@@ -1,0 +1,68 @@
+{
+  "model": "maxvit_tiny_tf_224",
+  "seed": 123,
+  "tag": "maxvit_tiny_tf_224_seed123_frac1.0_gradual_selnormal_noncovid",
+  "freeze_mode": "gradual",
+  "clahe": false,
+  "train_fraction": 1.0,
+  "batch": 32,
+  "lr": 0.0001,
+  "select_metric": "normal_noncovid",
+  "input_mode": "full",
+  "train_images": 21715,
+  "val_images": 5417,
+  "test_images": 6788,
+  "epochs_run": 10,
+  "best_val_acc": 0.9315119069595718,
+  "best_val_normal_noncovid": 270,
+  "params_total": 30405067,
+  "params_trainable": 30405067,
+  "inference_ms_per_image": 8.28190057500251,
+  "test": {
+    "accuracy": 0.9438715380082499,
+    "macro_f1": 0.9431209342852557,
+    "macro_auc": 0.9921259892839965,
+    "loss": 0.40994795296356545
+  },
+  "per_class": {
+    "COVID-19": {
+      "precision": 0.9771766694843618,
+      "recall": 0.9653444676409186,
+      "f1-score": 0.9712245326612057,
+      "support": 2395
+    },
+    "Non-COVID": {
+      "precision": 0.952621895124195,
+      "recall": 0.9192188193519751,
+      "f1-score": 0.9356223175965666,
+      "support": 2253
+    },
+    "Normal": {
+      "precision": 0.900355871886121,
+      "recall": 0.9457943925233645,
+      "f1-score": 0.9225159525979946,
+      "support": 2140
+    }
+  },
+  "confusion_matrix": [
+    [
+      2312,
+      13,
+      70
+    ],
+    [
+      28,
+      2071,
+      154
+    ],
+    [
+      26,
+      90,
+      2024
+    ]
+  ],
+  "normal_as_noncovid": 90,
+  "noncovid_as_normal": 154,
+  "checkpoint": "/kaggle/working/outputs/finetune_normal_noncovid/best_maxvit_tiny_tf_224_seed123_frac1.0_gradual_selnormal_noncovid.pt",
+  "timestamp": "2026-11-16 20:48:18"
+}
