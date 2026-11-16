@@ -53,7 +53,7 @@ We classify chest X-rays into **COVID-19**, **Non-COVID pneumonia** and **Normal
 | O3 | Train lung and infection segmentation models | Planned |
 | O4 | Compare several explanation methods (Grad-CAM, Score-CAM, others) on the same model | In progress - Grad-CAM lung-mask check done on all four Phase 1 checkpoints (seed 123); Grad-CAM++/Score-CAM pending |
 | O5 | Quantify explanations: fraction of heatmap energy inside the lung mask, and overlap with the infection mask (COVID-19 only) | In progress - lung-mask energy fraction measured for Grad-CAM; infection-mask overlap pending |
-| O6 | Test for image-source shortcuts (full image vs. lung-masked image) | In progress - full vs lung-masked input run on DenseNet201/MaxViT-Tiny (single seed); background-only input pending |
+| O6 | Test for image-source shortcuts (full image vs. lung-masked image) | In progress - full vs lung-masked training (single seed) and background-only evaluation (single seed) done; controlled background-only training pending |
 | O7 | Deliver a small web app | Planned |
 
 The gaps we address, as we read the two reference papers (our own reading, not claims by the authors): explanations are judged only visually; only one explanation method per paper; the provided lung masks are not used to verify explanations; no outside test; no usable tool.
@@ -256,6 +256,9 @@ The script explains the **predicted** class, because the question is where the m
 | `outputs/lung_masked/history_*.csv`, `curves_*.png` | Training history and curves for the lung-masked runs. |
 | `outputs/lung_masked/comparison_vs_full_seed123.csv` | Same-seed full-image vs lung-masked comparison, including accuracy, per-class recall, and error counts. |
 | `outputs/lung_masked/comparison_vs_full_seed123.png` | Accuracy and Normal <-> Non-COVID error comparison for the same run. |
+| `outputs/shortcut_test/shortcut_test.csv` | Full vs lungs-only vs background-only accuracy/F1 for the Phase 1 checkpoints. |
+| `outputs/shortcut_test/shortcut_test_summary.csv` | Derived shortcut-test deltas: full - lungs, background - lungs, background - chance. |
+| `outputs/shortcut_test/shortcut_test.png` | Bar chart of the shortcut test with the 1/3 chance line. |
 
 ## 7. Data preparation and preprocessing
 
@@ -404,6 +407,7 @@ Settings (top of the file or environment variables):
 | Frozen backbone | any | 64 | `FREEZE_MODE=head`, `LR=1e-3` |
 | Gradual unfreeze | any | 64 | `FREEZE_MODE=gradual`, `FREEZE_EPOCHS=2`, `GRADUAL_EPOCHS=2` |
 | Heatmap check | all four | 8 | `SEED=42`, `METHODS=gradcam`, `INPUT_MODE=full`, `CHECKPOINT_DIR=...` (add `SELECT_METRIC` if using error-selected checkpoints) |
+| Shortcut test | all four | 8 | full / lungs-only / background-only inputs, single seed |
 
 Protocol: the validation split selects the best epoch; the test split is evaluated once at the end and never used for tuning. Every trained result reported in the main README tables must come from 3 seeds and be shown as mean +/- std. Single-seed runs are explicitly labelled preliminary and are not treated as final claims. For the fine-tuning ablation, the checkpoint is selected by the combined `Normal -> Non-COVID` + `Non-COVID -> Normal` validation error count (`SELECT_METRIC=normal_noncovid`); accuracy and macro F1 are guardrails, not the target.
 
@@ -500,11 +504,30 @@ This run used `INPUT_MODE=lung_masked`, which sets everything outside the ground
 
 Both masked models lose about **2.3-2.4 accuracy points** and **2.2-2.4 macro-F1 points**. The drop is largest for COVID-19 recall (DenseNet201 -4.1 points, MaxViT-Tiny -2.7 points). MaxViT-Tiny also makes 21 more Normal <-> Non-COVID errors (166 -> 187), while DenseNet201's total is unchanged (177 -> 177) but its errors move: COVID-19 -> Non-COVID rises from 5 to 52, COVID-19 -> Normal from 36 to 86, and Non-COVID -> Normal falls from 94 to 91. Overall test errors rise from 237 to 390 for DenseNet201 and from 224 to 389 for MaxViT-Tiny. After masking, the two models are almost indistinguishable (0.9425 vs. 0.9427), so the small Phase 1 gap disappears.
 
-In this single-seed run, masking the background **does not improve** either accuracy or the error-focused metric; it makes both worse. That suggests the background/context is useful, or that the masks remove useful anatomy. It is not evidence that a background-only shortcut test is unnecessary; that test is still pending. Both runs used at most 10 epochs; the full-image MaxViT run early-stopped after epoch 7 while the masked run used all 10, so the training length differs slightly.
+In this single-seed run, masking the background **does not improve** either accuracy or the error-focused metric; it makes both worse. That suggests the background/context is useful, or that the masks remove useful anatomy. The background-only shortcut test below supports the first explanation; a controlled background-only **training** run is still pending. Both runs used at most 10 epochs; the full-image MaxViT run early-stopped after epoch 7 while the masked run used all 10, so the training length differs slightly.
 
 ![Lung-masked vs full image](outputs/lung_masked/comparison_vs_full_seed123.png)
 
 The comparison table is in `outputs/lung_masked/comparison_vs_full_seed123.csv`; the per-run JSONs are in `outputs/lung_masked/`. Seeds 42 and 2024 are still needed before this can be reported as a 3-seed mean +/- std result.
+
+### Background shortcut test (single seed, preliminary)
+
+This test evaluates the Phase 1 full-image checkpoints on three versions of the same 6,788 test images: the full image, **lungs only** (everything outside the ground-truth lung mask set to black), and **background only** (the lung region set to black). Chance is 1/3 = **0.333**. A background-only score far above chance means the model can classify from non-lung content such as borders, text markers, body shape or image source; a high lungs-only score means the lungs carry the diagnosis.
+
+| Model | Full | Lungs only | Background only | Full - lungs | Background - lungs | Background - chance |
+|---|---:|---:|---:|---:|---:|---:|
+| ResNet50 | 0.9542 | 0.3605 | 0.7381 | 59.4 pp | 37.8 pp | **40.5 pp** |
+| DenseNet201 | 0.9651 | 0.6800 | 0.7591 | 28.5 pp | 7.9 pp | **42.6 pp** |
+| MaxViT-Tiny | 0.9667 | 0.5161 | **0.8614** | 45.1 pp | 34.5 pp | **52.8 pp** |
+| MobileNetV2 | 0.9296 | 0.4011 | 0.7250 | 52.8 pp | 32.4 pp | **39.2 pp** |
+
+The key result is the **background-only** column: every model is far above chance, and MaxViT-Tiny reaches **86.1%** without any lung content. For ResNet50, MaxViT-Tiny and MobileNetV2, background-only even beats lungs-only. This is strong evidence that the full-image models can use shortcuts outside the lungs, and it is consistent with the lung-masked training result: removing the background removes information the models were using.
+
+Two cautions. First, lungs-only and background-only are **out-of-distribution** inputs for models trained on full images, so the lungs-only drop alone is not a clean measure of how much signal the lungs carry. The lung-masked training run shows that the lungs are sufficient for about 94.2% accuracy when the model is trained on masked input. Second, this is a single-seed evaluation; the exact checkpoint/seed metadata should be recorded with the generating script before the numbers are treated as final.
+
+![Shortcut test](outputs/shortcut_test/shortcut_test.png)
+
+The source table is `outputs/shortcut_test/shortcut_test.csv`; the derived deltas are in `outputs/shortcut_test/shortcut_test_summary.csv`.
 
 ### Earlier ConvNeXt-Tiny baseline (single seed, not part of the comparison)
 
@@ -522,7 +545,9 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
 
 **Lung-mask heatmap check.** The Grad-CAM part is complete for the four Phase 1 checkpoints (seed 123); results are above. Grad-CAM++ and Score-CAM still need to be run with the same lung-mask metric. Two models with very similar accuracy can still differ in whether their heatmaps actually fall on the lungs; the Phase 1 check already shows that for DenseNet201 vs. MaxViT-Tiny.
 
-**Lung-masked input.** The single-seed DenseNet201/MaxViT-Tiny run is reported above. To turn it into a 3-seed result, run seeds 42 and 2024 with `INPUT_MODE=lung_masked`, `FREEZE_MODES=none`, `SELECT_METRIC=accuracy` and combine the JSONs. A background-only input run is still planned.
+**Lung-masked input.** The single-seed DenseNet201/MaxViT-Tiny run is reported above. To turn it into a 3-seed result, run seeds 42 and 2024 with `INPUT_MODE=lung_masked`, `FREEZE_MODES=none`, `SELECT_METRIC=accuracy` and combine the JSONs.
+
+**Background shortcut test.** The single-seed full/lungs-only/background-only check is reported above. Background-only accuracy is 72.5-86.1%, far above chance, which is the strongest shortcut evidence so far. The remaining controlled experiment is to train on background-only input and compare it with the lung-masked and full-image models under the same protocol.
 
 **Model weights** are too large for git (over 100 MB). They are shared through a GitHub Release or a Drive link; ask the repository owner.
 
@@ -537,7 +562,8 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
 - [ ] Limited-data runs (accuracy vs. training-set size)
 - [ ] Ablation: CLAHE on/off
 - [ ] Lung-masked input ablation, 3 seeds (single-seed DenseNet201/MaxViT-Tiny run done; preliminary)
-- [ ] Background-only input ablation
+- [x] Background-only evaluation of the Phase 1 checkpoints (single seed)
+- [ ] Controlled background-only training run
 - [ ] Lung segmentation model (`lung_seg`)
 - [ ] Infection segmentation model (`infection_seg`, COVID-19 masks only)
 - [x] Grad-CAM lung-mask check on all four Phase 1 checkpoints (seed 123)
@@ -556,8 +582,10 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
 - The heatmap check uses the ground-truth lung masks for measurement; it is not an evaluation of the segmentation model.
 - The heatmap results currently use Grad-CAM only, one seed (123), and one checkpoint per model. Grad-CAM++/Score-CAM and seed variance are still missing.
 - The lung-masked input ablation currently uses one seed (123), two models, and accuracy-based checkpoint selection. It is a preliminary comparison, not a 3-seed result.
+- The shortcut test evaluates full-image models on lungs-only and background-only inputs, which are out of distribution. The background-only score above chance is the main shortcut evidence; the lungs-only drop alone is not a clean measure of lung signal.
+- The shortcut test is currently a single-seed working result, and its exact checkpoint/seed metadata should be recorded with the generating script.
 - **Results come from one dataset (COVID-QU-Ex) unless the external ChestX-ray14 check is completed.** The official test split is from the same distribution, so it is not an external validation.
-- Any result from a single run is preliminary. The Phase 1 comparison is reported as the mean +/- std over 3 seeds; the earlier ConvNeXt-Tiny baseline, the heatmap check, and the lung-masked ablation are still single-seed results.
+- Any result from a single run is preliminary. The Phase 1 comparison is reported as the mean +/- std over 3 seeds; the earlier ConvNeXt-Tiny baseline, the heatmap check, the lung-masked ablation, and the shortcut test are still single-seed results.
 - **This is a research and coursework project, not a medical device.** It must not be used for diagnosis or treatment decisions.
 
 ## 13. Related work
