@@ -508,7 +508,7 @@ In this single-seed run, masking the background **does not improve** either accu
 
 ![Lung-masked vs full image](outputs/lung_masked/comparison_vs_full_seed123.png)
 
-The comparison table is in `outputs/lung_masked/comparison_vs_full_seed123.csv`; the per-run JSONs are in `outputs/lung_masked/`. Seeds 42 and 2024 are still needed before this can be reported as a 3-seed mean +/- std result.
+The comparison table is in `outputs/lung_masked/comparison_vs_full_seed123.csv`; the per-run JSONs are in `outputs/lung_masked/`. Additional seeds were lost during download, so this remains a single-seed (123) preliminary result; it is not a 3-seed mean +/- std result.
 
 ### Background shortcut test (single seed, preliminary)
 
@@ -545,7 +545,7 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
 
 **Lung-mask heatmap check.** The Grad-CAM part is complete for the four Phase 1 checkpoints (seed 123); results are above. Grad-CAM++ and Score-CAM still need to be run with the same lung-mask metric. Two models with very similar accuracy can still differ in whether their heatmaps actually fall on the lungs; the Phase 1 check already shows that for DenseNet201 vs. MaxViT-Tiny.
 
-**Lung-masked input.** The single-seed DenseNet201/MaxViT-Tiny run is reported above. To turn it into a 3-seed result, run seeds 42 and 2024 with `INPUT_MODE=lung_masked`, `FREEZE_MODES=none`, `SELECT_METRIC=accuracy` and combine the JSONs.
+**Lung-masked input.** The single-seed DenseNet201/MaxViT-Tiny run is reported above. A 3-seed version would require rerunning seeds 42 and 2024 with `INPUT_MODE=lung_masked`, `FREEZE_MODES=none`, `SELECT_METRIC=accuracy`; those runs are not available in the current result set.
 
 **Background shortcut test.** The single-seed full/lungs-only/background-only check is reported above. Background-only accuracy is 72.5-86.1%, far above chance, which is the strongest shortcut evidence so far. The remaining controlled experiment is to train on background-only input and compare it with the lung-masked and full-image models under the same protocol.
 
