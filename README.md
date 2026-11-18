@@ -48,7 +48,7 @@ We classify chest X-rays into **pneumonia vs. normal** using well-known ImageNet
 
 | # | Objective | Status |
 |---|---|---|
-| O1 | Build a clean, reproducible data pipeline for COVID-QU-Ex | Done |
+| O1 | Build a clean, reproducible data pipeline for **Chest X‑Ray Pneumonia Detection** | In progress |
 | O2 | Train and compare modern classifiers (ResNet50, DenseNet201, MaxViT, MobileNetV2) | Done - 4 models x 3 seeds; best mean 96.62% (MaxViT-Tiny) |
 | O3 | Train lung and infection segmentation models | Planned |
 | O4 | Compare several explanation methods (Grad-CAM, Score-CAM, others) on the same model | In progress - Grad-CAM lung-mask check done on all four Phase 1 checkpoints (seed 123); Grad-CAM++/Score-CAM pending |
@@ -86,30 +86,27 @@ flowchart LR
 
 ## 4. Dataset
 
-**RSNA Pneumonia Detection** (RSNA Pneumonia Detection Challenge) - https://www.kaggle.com/datasets/rsna/pneumonia-detection-challenge. Please read the Kaggle page for license and terms.
+**Chest X‑Ray Pneumonia Dataset** (Divyam6969) - https://www.kaggle.com/datasets/divyam6969/chest-xray-pneumonia-dataset. Please read the Kaggle page for license and terms.
 
-- X chest X-rays (frontal view), grayscale, with a binary pneumonia label (present/absent). The dataset does **not** contain COVID‑19 or Normal classes; the task is to detect pneumonia.
-- **Lung masks are not included** in the original release. If lung masks are required for explanation evaluation, they can be sourced from the NIH ChestX‑ray14 segmentation subset or generated with a separate model.
+- This dataset contains two classes: **NORMAL** and **PNEUMONIA** X‑rays (frontal chest images, grayscale). It does **not** contain COVID‑19 cases or a “Normal” vs “Non‑COVID” split; the task is binary pneumonia detection.
+- The original release provides a `train` folder with images labeled `NORMAL` and `PNEUMONIA`, and a `test` folder with similarly labeled images. No lung masks or infection masks are included.
 
-### Official split (kept unchanged)
+### Official split (created by you)
 
-The dataset ships with a fixed split of about 64% train, 16% validation and 20% test. We keep it, so results stay comparable with the published papers.
+The original dataset provides `train` and `test` folders only. To use the three‑split convention (train/val/test) required by the scripts, create a `manifest_clean.csv` as described in the **Data preparation** section below. A common approach is to reserve 10–20 % of the training images for validation.
 
 | Part | Train | Val | Test | Total |
 |---|---|---|---|---|
-| `lung_seg` | 21,715 | 5,417 | 6,788 | 33,920 |
-| `infection_seg` | 3,728 | 932 | 1,166 | 5,826 |
+| **Chest X‑Ray Pneumonia** | — | — | — | — |
 
-Per class in `lung_seg` (COVID-19 / Non-COVID / Normal): train 7,658 / 7,208 / 6,849, validation 1,903 / 1,802 / 1,712, test 2,395 / 2,253 / 2,140. Classes are nearly balanced (about 35% / 33% / 31%), so no class weighting is used.
+(You will fill the numbers after creating `manifest_clean.csv`.)
 
 ### Folder layout after restructuring
 
 ```
 data/
-├── lung_seg/        {train,val,test}/{COVID-19,Non-COVID,Normal}/{images,lung_masks}
-├── infection_seg/   {train,val,test}/{COVID-19,Non-COVID,Normal}/{images,lung_masks,infection_masks}
 ├── manifest_clean.csv     (in git)  list of all images with a keep flag
-└── cleaning_report.csv    (in git)  only flagged rows
+├── cleaning_report.csv    (in git)  only flagged rows
 ```
 
 The images are **not stored in this repository** (size). Only the two CSV files under `data/` are tracked.
@@ -118,13 +115,13 @@ The images are **not stored in this repository** (size). Only the two CSV files 
 
 | Column | Meaning |
 |---|---|
-| `dataset` | `lung_seg` or `infection_seg` |
+| `dataset` | Name of the dataset source (e.g., `chest_xray_pneumonia`) |
 | `split` | `train`, `val` or `test` |
-| `class` | `COVID-19`, `Non-COVID` or `Normal` |
-| `label` | integer label: 0 = COVID-19, 1 = Non-COVID, 2 = Normal |
-| `image` | image path relative to `data/` |
-| `lung_mask` | lung mask path relative to `data/` |
-| `infection_mask` | infection mask path (empty for `lung_seg`) |
+| `class` | `0` = No pneumonia, `1` = Pneumonia |
+| `label` | integer label: `0` = No pneumonia, `1` = Pneumonia |
+| `image` | image path relative to `data/` (filename only, without extension) |
+| `lung_mask` | *not provided* – if you obtain lung masks from an external model, place the path here |
+| `infection_mask` | *not provided* |
 | `issues` | semicolon-separated problems found by `clean_data.py` (empty if none) |
 | `keep` | `True` if the row is used for training and evaluation |
 
@@ -202,7 +199,7 @@ The PyTorch `Dataset` (`CXRDataset`) and the whole preprocessing pipeline (see s
 
 #### `preprocess_kaggle.py`
 Verifies the preprocessing on the Kaggle copy of the data without modifying it. It finds the dataset root and manifest automatically, prints the number of train/val/test images and the class counts, checks the normalized tensor shape and range, and saves `outputs/preprocessing_kaggle.png` with original, CLAHE and augmented examples. No preprocessed images are written to disk; training applies the pipeline on the fly.
-- **Input:** RSNA Pneumonia Detection + `manifest_clean.csv` (the CSV must contain columns `image`, `split`, `class` where `class` is 0=No pneumonia, 1=Pneumonia)
+- **Input:** Chest X‑Ray Pneumonia Dataset (Divyam6969) + `manifest_clean.csv` (the CSV must contain columns `image`, `split`, `class` where `class` is 0=No pneumonia, 1=Pneumonia)
 - **Output:** printed report, `outputs/preprocessing_kaggle.png`
 - **Run on Kaggle:** `%run /kaggle/input/<code-dataset>/preprocess_kaggle.py`
 
@@ -323,21 +320,52 @@ pip install -r requirements.txt
 
 **Optional: get the data locally** (only needed to rerun the checks; training runs on Kaggle):
 
-1. Download RSNA Pneumonia Detection from Kaggle and extract it into `data/`.
-   The archive contains `train/` and `test/` folders with `images` and `boxes` files; you will need to create a `manifest_clean.csv` with columns `image, split, class` (class=0/1 for no pneumonia/pneumonia).
-2. Preview and apply the restructuring (use the name of your extracted folder):
-   ```powershell
-   python src/restructure_data.py --archive "data/<extracted folder>"
-   python src/restructure_data.py --archive "data/<extracted folder>" --apply
-   ```
-3. Reproduce the checks and lists:
-   ```powershell
-   python src/check_data_deep.py
-   python src/make_manifest.py
-   python src/clean_data.py
-   ```
+1. Download the **Chest X‑Ray Pneumonia Dataset** (Divyam6969) from Kaggle and extract it into `data/`. The archive contains `train/` and `test/` folders with images labeled `NORMAL` and `PNEUMONIA`.
+2. Create a `manifest_clean.csv` with the required columns. The easiest way is to run the helper script below; it reads the `train/NORMAL`, `train/PNEUMONIA`, and `test` folders and writes a CSV ready for the training script.
 
-`manifest_clean.csv` is already in the repository, so step 3 is optional.
+```powershell
+python - <<'PY'
+import os, pathlib, pandas as pd, random
+
+BASE = pathlib.Path(r"D:\python\LungMask-XAI-CXR\data\chest_xray_pneumonia")
+rows = []
+
+# training images
+for f in sorted(BASE.joinpath("train", "NORMAL").iterdir()):
+    if f.suffix.lower() in (".png",".jpg",".jpeg"):
+        rows.append({"image": f.name, "split": "train", "class": 0})
+for f in sorted(BASE.joinpath("train", "PNEUMONIA").iterdir()):
+    if f.suffix.lower() in (".png",".jpg",".jpeg"):
+        rows.append({"image": f.name, "split": "train", "class": 1})
+
+# test images
+for f in sorted(BASE.joinpath("test", "NORMAL").iterdir()):
+    if f.suffix.lower() in (".png",".jpg",".jpeg"):
+        rows.append({"image": f.name, "split": "test", "class": 0})
+for f in sorted(BASE.joinpath("test", "PNEUMONIA").iterdir()):
+    if f.suffix.lower() in (".png",".jpg",".jpeg"):
+        rows.append({"image": f.name, "split": "test", "class": 1})
+
+df = pd.DataFrame(rows)
+# hold out 10 % of train as validation
+train_val = df[df.split=="train"].copy()
+val_n = int(0.10 * len(train_val))
+val_ids = random.sample(list(train_val.index), val_n)
+train_val.loc[val_ids, "split"] = "val"
+train_val = train_val[train_val.split!="val"]
+final = pd.concat([train_val, df[df.split=="test"]])
+final.to_csv("data/manifest_clean.csv", index=False)
+print("manifest_clean.csv created –", len(final), "rows")
+PY
+```
+
+3. Verify the preprocessing:
+
+```powershell
+python src/dataset.py
+```
+
+`manifest_clean.csv` is generated in step 2; no separate copy is needed in the repository.
 
 ## 9. Training on Kaggle
 
