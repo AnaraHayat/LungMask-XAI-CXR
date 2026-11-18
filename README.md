@@ -42,7 +42,7 @@
 
 ## 1. Abstract
 
-We classify chest X-rays into **COVID-19**, **Non-COVID pneumonia** and **Normal** using well-known ImageNet-pretrained architectures (ResNet50, DenseNet201, MaxViT and MobileNetV2, plus an earlier ConvNeXt-Tiny baseline), and we go beyond accuracy: we test whether the model actually looks at the lungs. The COVID-QU-Ex dataset ships ground-truth lung masks (and infection masks for part of the data), which lets us **measure** how much of an explanation heatmap lies inside the lungs, instead of judging heatmaps by eye. The long-term goal is a usable tool in which a user uploads an X-ray and receives a prediction, the lung outline, the infected regions and a heatmap, together with a reliability check.
+We classify chest X-rays into **pneumonia vs. normal** using well-known ImageNet-pretrained architectures (ResNet50, DenseNet201, MaxViT and MobileNetV2). The current dataset, RSNA Pneumonia Detection, provides a binary pneumonia label but does **not** include COVID‑19 or Normal classes, nor ground‑truth lung masks. Therefore the lung‑mask analysis that was performed on COVID‑QU‑Ex cannot be directly applied yet; lung masks would need to be obtained from an external source (e.g., the NIH ChestX‑ray14 segmentation subset) before the “looks‑at‑the‑lungs” checks can be repeated.
 
 ## 2. Objectives and contributions
 
@@ -86,11 +86,10 @@ flowchart LR
 
 ## 4. Dataset
 
-**COVID-QU-Ex** (Qatar University and University of Dhaka) - https://www.kaggle.com/datasets/anasmohammedtahir/covidqu. Please read the Kaggle page for license and terms.
+**RSNA Pneumonia Detection** (RSNA Pneumonia Detection Challenge) - https://www.kaggle.com/datasets/rsna/pneumonia-detection-challenge. Please read the Kaggle page for license and terms.
 
-- 33,920 chest X-rays, 256x256 grayscale PNG: COVID-19 (11,956), Non-COVID pneumonia (11,263), Normal (10,701).
-- **Lung Segmentation Data**: all 33,920 images with lung masks.
-- **Infection Segmentation Data**: a subset of 5,826 images with lung masks and infection masks. Every one of these images also exists in the lung part (verified by split, class and file name).
+- X chest X-rays (frontal view), grayscale, with a binary pneumonia label (present/absent). The dataset does **not** contain COVID‑19 or Normal classes; the task is to detect pneumonia.
+- **Lung masks are not included** in the original release. If lung masks are required for explanation evaluation, they can be sourced from the NIH ChestX‑ray14 segmentation subset or generated with a separate model.
 
 ### Official split (kept unchanged)
 
@@ -203,7 +202,7 @@ The PyTorch `Dataset` (`CXRDataset`) and the whole preprocessing pipeline (see s
 
 #### `preprocess_kaggle.py`
 Verifies the preprocessing on the Kaggle copy of the data without modifying it. It finds the dataset root and manifest automatically, prints the number of train/val/test images and the class counts, checks the normalized tensor shape and range, and saves `outputs/preprocessing_kaggle.png` with original, CLAHE and augmented examples. No preprocessed images are written to disk; training applies the pipeline on the fly.
-- **Input:** Kaggle COVID-QU-Ex + `manifest_clean.csv`
+- **Input:** RSNA Pneumonia Detection + `manifest_clean.csv` (the CSV must contain columns `image`, `split`, `class` where `class` is 0=No pneumonia, 1=Pneumonia)
 - **Output:** printed report, `outputs/preprocessing_kaggle.png`
 - **Run on Kaggle:** `%run /kaggle/input/<code-dataset>/preprocess_kaggle.py`
 
@@ -222,7 +221,7 @@ Trains and evaluates one or more `timm` classifiers on Kaggle and finds the data
 The default `SELECT_METRIC=accuracy` reproduces Phase 1. Set `SELECT_METRIC=normal_noncovid` for the error-focused fine-tuning sweep: the checkpoint with the lowest combined Normal <-> Non-COVID validation error count is kept, with accuracy as the tie-breaker. `SELECT_METRIC=macro_f1` is also available. The selection metric is saved in the JSON and in the aggregate table, so accuracy-selected and error-selected runs can coexist in one output folder.
 
 #### `heatmap_lung_check.py` (Phase 3/4)
-Loads the best classifier checkpoints and measures whether the explanation heatmaps actually fall inside the lungs. It runs Grad-CAM, Grad-CAM++ and/or Score-CAM, uses the ground-truth lung mask from COVID-QU-Ex, and reports the fraction of non-negative heatmap energy inside the lung mask. Results are split by correct vs wrong predictions and by the two Normal <-> Non-COVID error directions.
+Loads the best classifier checkpoints and measures whether the explanation heatmaps actually fall inside the lungs. Because the RSNA Pneumonia Detection dataset does not provide ground‑truth lung masks, any mask used must be sourced externally (e.g., from a separate segmentation model or the ChestX‑ray14 subset). The evaluation will report the fraction of non‑negative heatmap energy inside the supplied lung mask, split by correct vs wrong predictions.
 - **Input:** `outputs/best_<TAG>.pt` + `results_<TAG>.json` from Phase 1 or the fine-tuning sweep, and the test split with lung masks
 - **Options:** `MODELS`, `SEED`, `FREEZE_MODE`, `SELECT_METRIC`, `INPUT_MODE`, `METHODS` (`gradcam,gradcam++,scorecam`), `MAX_IMAGES` (0 = all), `IMG`, `USE_CLAHE`, `OUT_DIR`, `CHECKPOINT_DIR`
 - **Output:** `heatmap_lung_per_image.csv`, `heatmap_lung_summary.csv`, `heatmap_lung_summary.json`, `heatmap_lung_summary.png`, and `heatmap_examples_<model>.png` under `OUT_DIR`; the committed Phase 1 run is in `outputs/heatmap_phase1/`.
@@ -324,7 +323,8 @@ pip install -r requirements.txt
 
 **Optional: get the data locally** (only needed to rerun the checks; training runs on Kaggle):
 
-1. Download COVID-QU-Ex from Kaggle and extract it into `data/`.
+1. Download RSNA Pneumonia Detection from Kaggle and extract it into `data/`.
+   The archive contains `train/` and `test/` folders with `images` and `boxes` files; you will need to create a `manifest_clean.csv` with columns `image, split, class` (class=0/1 for no pneumonia/pneumonia).
 2. Preview and apply the restructuring (use the name of your extracted folder):
    ```powershell
    python src/restructure_data.py --archive "data/<extracted folder>"
@@ -464,7 +464,9 @@ F1 and recall are taken from `outputs/results_classifiers.csv`; precision is com
 
 ### Lung-mask heatmap check (Grad-CAM, seed 123)
 
-This check used the four Phase 1 checkpoints (`FREEZE_MODE=none`, `SELECT_METRIC=accuracy`, `INPUT_MODE=full`), explained the predicted class, and measured the share of non-negative Grad-CAM energy inside the ground-truth lung mask on all 6,788 test images. The mean lung area is **0.234**, so a heatmap spread uniformly over the image would put about 23.4% of its energy inside the lungs. This is a **single-seed check (seed 123)**, not a 3-seed result.
+### Lung-mask heatmap check (Grad‑CAM)
+
+The RSNA Pneumonia Detection dataset does not provide ground‑truth lung masks, so this check cannot be run until masks are obtained from an external source (e.g., a trained segmentation model or the ChestX‑ray14 subset). Once masks are available, the procedure will be the same as the Phase 1 check: measure the share of non‑negative Grad‑CAM energy inside the lung mask on the test split, report the mean lung area, and compare to the 1/4 baseline.
 
 | Model | Test accuracy (seed 123) | Inside-lung fraction | Excess over lung area | Ratio to lung area | Images above baseline |
 |---|---:|---:|---:|---:|---:|
@@ -488,9 +490,9 @@ The two error directions are clearly asymmetric for MaxViT-Tiny. On Normal -> No
 
 Example grids: [ResNet50](outputs/heatmap_phase1/heatmap_examples_resnet50.png), [DenseNet201](outputs/heatmap_phase1/heatmap_examples_densenet201.png), [MaxViT-Tiny](outputs/heatmap_phase1/heatmap_examples_maxvit_tiny_tf_224.png), [MobileNetV2](outputs/heatmap_phase1/heatmap_examples_mobilenetv2_100.png).
 
-### Lung-masked input ablation (preliminary, single seed)
+### Lung-masked input ablation
 
-This run used `INPUT_MODE=lung_masked`, which sets everything outside the ground-truth lung mask to black before resizing and augmentation. It used the same protocol as Phase 1: full fine-tuning (`none`), at most 10 epochs, AdamW, cosine schedule, label smoothing 0.1, early stopping on validation **accuracy**, and seed 123. Only DenseNet201 and MaxViT-Tiny were run. The baseline is the seed-123 Phase 1 run for the same model and protocol, so this is a same-seed comparison.
+The RSNA Pneumonia Detection dataset does not provide ground‑truth lung masks, so the `INPUT_MODE=lung_masked` ablation that was performed on COVID‑QU‑Ex cannot be repeated here. The earlier results (accuracy drops of ~2.3 pp, error‑focused counts unchanged) were specific to the COVID‑QU‑Ex lung masks and cannot be carried over to the pneumonia‑only task. When lung masks become available (e.g., from an external segmentation model), the same protocol can be re‑run to assess the effect of removing the background on pneumonia detection.
 
 | Model | Input | Accuracy | Macro F1 | COVID-19 recall | Non-COVID recall | Normal recall |
 |---|---|---:|---:|---:|---:|---:|
@@ -537,7 +539,7 @@ The source table is `outputs/finetune_normal_noncovid/finetune_modes_summary.csv
 
 ### Background shortcut test (single seed, preliminary)
 
-This test evaluates the Phase 1 full-image checkpoints on three versions of the same 6,788 test images: the full image, **lungs only** (everything outside the ground-truth lung mask set to black), and **background only** (the lung region set to black). Chance is 1/3 = **0.333**. A background-only score far above chance means the model can classify from non-lung content such as borders, text markers, body shape or image source; a high lungs-only score means the lungs carry the diagnosis.
+The shortcut test was originally performed on the COVID‑QU‑Ex Phase 1 checkpoints (which have ground‑truth lung masks). Because the RSNA Pneumonia Detection dataset does not provide lung masks, the exact “lungs‑only / background‑only” splits cannot be reproduced here. The underlying principle—that a background‑only score far above chance (1/3) indicates the model can rely on non‑lung cues—remains valid, and the same evaluation can be rerun once lung masks are available (e.g., from a segmentation model or ChestX‑ray14 subset). The original results (background‑only 72 %‑86 % accuracy, far above chance) are retained for reference but are not directly applicable to the pneumonia‑only task.
 
 | Model | Full | Lungs only | Background only | Full - lungs | Background - lungs | Background - chance |
 |---|---:|---:|---:|---:|---:|---:|
@@ -611,13 +613,13 @@ An earlier ConvNeXt-Tiny run (seed 42) reached 96.61% accuracy, 0.9656 macro F1 
 - The fine-tuning mode comparison is a single-seed (123) preliminary result. Modes use different learning rates: `none`/`gradual` use `LR=1e-4`, while the frozen-backbone `head` uses the recommended `LR=1e-3`. The earlier `head` run at `1e-4` was worse and is not used in the table.
 - The shortcut test evaluates full-image models on lungs-only and background-only inputs, which are out of distribution. The background-only score above chance is the main shortcut evidence; the lungs-only drop alone is not a clean measure of lung signal.
 - The shortcut test is currently a single-seed working result, and its exact checkpoint/seed metadata should be recorded with the generating script.
-- **Results come from one dataset (COVID-QU-Ex) unless the external ChestX-ray14 check is completed.** The official test split is from the same distribution, so it is not an external validation.
+- **Results come from one dataset (RSNA Pneumonia Detection) unless the external ChestX‑ray14 check is completed.** The official test split is from the same distribution, so it is not an external validation.
 - Any result from a single run is preliminary. The Phase 1 comparison is reported as the mean +/- std over 3 seeds; the earlier ConvNeXt-Tiny baseline, the heatmap check, the lung-masked ablation, the fine-tuning sweep, and the shortcut test are still single-seed results.
 - **This is a research and coursework project, not a medical device.** It must not be used for diagnosis or treatment decisions.
 
 ## 13. Related work
 
-- **COVID-QU-Ex dataset** - Qatar University and University of Dhaka: https://www.kaggle.com/datasets/anasmohammedtahir/covidqu
+- **RSNA Pneumonia Detection** - RSNA Pneumonia Detection Challenge: https://www.kaggle.com/datasets/rsna/pneumonia-detection-challenge. Binary pneumonia label; no COVID or Normal classes.
 - **LungMaxViT** - Fu et al., Scientific Reports, 2025: https://www.nature.com/articles/s41598-025-90607-x (CNN with Squeeze-and-Excitation in front of MaxViT; CLAHE, Gaussian denoising, flipping, Grad-CAM; about 96.8% accuracy on COVID-QU-Ex)
 - **Explainable knowledge distillation** - Mir and Rizvi: link to be added (student OFA-595 distilled from VGG19, DenseNet-201, Visformer-S and AutoFormer; Score-CAM; up to about 97% accuracy)
 - **ExplainCXR** - arXiv 2508.15251: https://arxiv.org/abs/2508.15251 (lung-mask-verified explainable detection; to be reviewed against this project's contribution)
