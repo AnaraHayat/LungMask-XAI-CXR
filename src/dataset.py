@@ -1,6 +1,9 @@
-"""Preprocessing + Dataset for COVID-QU-Ex.
+"""Preprocessing + Dataset for chest X-ray classification.
 
-Pipeline per image (256x256 grayscale -> model input):
+Default classes are the Chest X-Ray Pneumonia dataset:
+0 = Normal, 1 = Bacterial, 2 = Viral.
+
+Pipeline per image (grayscale -> model input):
   1. optional CLAHE (contrast enhancement, on the grayscale image)
   2. grayscale -> 3 channels (pretrained models expect RGB)
   3. resize to img_size (default 224)
@@ -9,10 +12,13 @@ Pipeline per image (256x256 grayscale -> model input):
   5. to tensor + ImageNet normalization
 
 Works locally (layout="local") and on Kaggle (layout="kaggle", original nested folders).
+For the Chest X-Ray Pneumonia data use layout="local" and
+root="data/chest_xray_pneumonia"; manifest image paths are relative to that root.
 
 Self-test:  python src/dataset.py   -> saves outputs/preprocess_check.png
 (needs: pip install torch torchvision opencv-python-headless pandas pillow matplotlib)
 """
+import os
 from pathlib import Path
 
 import cv2
@@ -24,7 +30,7 @@ from PIL import Image
 from torch.utils.data import Dataset
 
 MEAN, STD = [0.485, 0.456, 0.406], [0.229, 0.224, 0.225]
-CLASSES = ["COVID-19", "Non-COVID", "Normal"]
+CLASSES = ["Normal", "Bacterial", "Viral"]
 
 _KAGGLE_DS = {"lung_seg": "Lung Segmentation Data", "infection_seg": "Infection Segmentation Data"}
 _KAGGLE_SPLIT = {"train": "Train", "val": "Val", "test": "Test"}
@@ -49,7 +55,11 @@ class CXRDataset(Dataset):
         self.input_mode = input_mode
         df = pd.read_csv(manifest)
         if "keep" in df.columns:  # manifest_clean.csv: drop flagged images
-            df = df[df["keep"]]
+            keep = df["keep"]
+            if keep.dtype == bool:
+                df = df[keep]
+            else:
+                df = df[keep.astype(str).str.strip().str.lower().isin({"true", "1", "yes"})]
         self.df = df[(df.split == split) & (df.dataset == dataset)].reset_index(drop=True)
         self.root = Path(root)
         self.layout = layout
@@ -125,26 +135,43 @@ if __name__ == "__main__":
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
 
-    Path("outputs").mkdir(exist_ok=True)
-    kw = dict(manifest="data/manifest_clean.csv", root="data", split="train", dataset="lung_seg")
-    plain = CXRDataset(**kw, train=False)
-    clahe = CXRDataset(**kw, train=False, use_clahe=True)
-    aug = CXRDataset(**kw, train=True)
-    evalm = CXRDataset(**{**kw, "split": "val"}, return_masks=True)
+    BASE = Path(__file__).resolve().parent.parent
+    manifest = Path(os.environ.get("MANIFEST", BASE / "data" / "manifest_clean.csv"))
+    data_root = Path(os.environ.get("DATA_ROOT", BASE / "data" / "chest_xray_pneumonia"))
+    out_dir = BASE / "outputs"
+    out_dir.mkdir(exist_ok=True)
 
-    idx = [0, 9000, 16000]  # one from each class region of the train set
-    fig, ax = plt.subplots(3, 3, figsize=(9, 9))
+    if not manifest.is_file():
+        raise SystemExit(f"Missing manifest: {manifest} (run create_manifest.py first)")
+    if not data_root.is_dir():
+        raise SystemExit(f"Missing dataset folder: {data_root}")
+
+    kw = dict(manifest=manifest, root=data_root, dataset="chest_xray_pneumonia",
+              layout="local")
+    plain = CXRDataset(**kw, split="train", train=False)
+    clahe = CXRDataset(**kw, split="train", train=False, use_clahe=True)
+    aug = CXRDataset(**kw, split="train", train=True)
+    val = CXRDataset(**kw, split="val", train=False)
+    test = CXRDataset(**kw, split="test", train=False)
+
+    print(f"classes: {CLASSES}")
+    print(f"images -> train {len(plain)} | val {len(val)} | test {len(test)}")
+    print("train class counts:")
+    print(plain.df.groupby("class_name").size().to_string())
+
+    # Three examples spread across the training manifest.
+    n = len(plain)
+    idx = sorted(set([0, n // 2, n - 1]))
+    fig, ax = plt.subplots(len(idx), 3, figsize=(9, 3 * len(idx)), squeeze=False)
     for r, i in enumerate(idx):
-        for c, (name, ds) in enumerate([("original", plain), ("CLAHE", clahe), ("augmented", aug)]):
+        for c, (name, ds) in enumerate([("original", plain), ("CLAHE", clahe),
+                                        ("augmented", aug)]):
             x, y = ds[i]
             ax[r, c].imshow(denorm(x)); ax[r, c].axis("off")
             ax[r, c].set_title(f"{name} | {CLASSES[y]}", fontsize=9)
-    plt.tight_layout(); plt.savefig("outputs/preprocess_check.png", dpi=120)
+    plt.tight_layout(); plt.savefig(out_dir / "preprocess_check.png", dpi=120)
 
     x, y = plain[0]
-    print("train size:", len(plain), "| val size:", len(evalm))
     print("image tensor:", tuple(x.shape), "dtype", x.dtype,
           f"min {x.min():.2f} max {x.max():.2f}")
-    _, _, lung, inf = evalm[0]
-    print("mask tensors:", tuple(lung.shape), "lung px", int(lung.sum()), "| infection px", int(inf.sum()))
-    print("Saved outputs/preprocess_check.png")
+    print("Saved", out_dir / "preprocess_check.png")

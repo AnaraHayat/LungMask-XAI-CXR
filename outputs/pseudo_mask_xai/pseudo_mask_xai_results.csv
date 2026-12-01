@@ -1,0 +1,10 @@
+image,true_class,predicted_class,E_in
+Normal (689).jpg,Normal,Normal,0.5173
+Normal (201).jpg,Normal,Normal,0.8529
+Normal (121).jpg,Normal,Normal,0.9003
+Pneumonia_Bacterial (176).jpg,Pneumonia Bacterial,Bacterial,0.5515
+Pneumonia_Bacterial (145).jpg,Pneumonia Bacterial,Viral,0.6074
+Pneumonia_Bacterial (141).jpg,Pneumonia Bacterial,Bacterial,0.7537
+Pneumonia_Viral (227).jpg,Pneumonia Viral,Viral,0.5
+Pneumonia_Viral (779).jpg,Pneumonia Viral,Normal,0.8373
+Pneumonia_Viral (193).jpg,Pneumonia Viral,Normal,0.7788

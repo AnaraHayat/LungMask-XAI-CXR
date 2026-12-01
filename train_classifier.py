@@ -1,40 +1,48 @@
-"""Train COVID-19 / Non-COVID / Normal classifiers on Kaggle (Phase 1).
+"""Train Normal / Bacterial / Viral classifiers on the Chest X-Ray Pneumonia data.
 
 What this script does
 ---------------------
 * Trains one or more timm models with one or more random seeds.
-  The default comparison is ResNet50, DenseNet201, MaxViT-Tiny and
-  MobileNetV2, with 3 seeds each.
-* Uses the existing preprocessing on the fly (dataset.py): optional CLAHE,
+* Uses the preprocessing in src/dataset.py on the fly: optional CLAHE,
   grayscale to RGB, resize to 224, train-only augmentation, ImageNet
   normalization. No preprocessed copy of the images is written to disk.
 * Saves, for every run, a JSON with per-class precision/recall/F1, the
   confusion matrix, macro AUC, parameter count, inference time per image and
   the path of the best checkpoint.
 * Saves a history CSV and a curves/confusion-matrix PNG per run.
-* Builds outputs/results_classifiers.csv with mean +/- std over the seeds.
+* Builds results_classifiers.csv with mean +/- std over the seeds.
 * Supports three fine-tuning modes: full fine-tuning ("none"), frozen
   backbone ("head"), and gradual unfreezing ("gradual").
 
-Kaggle setup
-------------
-Attach the COVID-QU-Ex dataset and a small code dataset that contains
-dataset.py, manifest_clean.csv and this file. Turn the GPU and Internet on.
+Default local run
+-----------------
+    python create_manifest.py
+    python train_classifier.py
 
-    !pip install -q timm
-    %run /kaggle/input/<code-dataset>/train_classifier.py
+The script reads:
+    data/manifest_clean.csv
+    data/chest_xray_pneumonia/
 
-To choose a subset without editing this file, set environment variables in a
-notebook cell BEFORE %run (they are read at import time):
+Useful environment variables (set them before running):
 
-    import os
-    os.environ["MODELS"] = "convnext_tiny"
-    os.environ["SEEDS"] = "42"
-    os.environ["FREEZE_MODE"] = "gradual"
+    MODELS=resnet50,densenet201,maxvit_tiny_tf_224,mobilenetv2_100
+    SEEDS=42,123,2024
+    EPOCHS=10
+    BATCH=32
+    LR=1e-4
+    FREEZE_MODE=none
+    SELECT_METRIC=accuracy          # or macro_f1 / normal_pneumonia
+    OUT_DIR=outputs/transfer_pneumonia
+
+On Kaggle, point the script at the attached copy:
+
+    MANIFEST=/kaggle/input/.../manifest_clean.csv
+    DATA_ROOT=/kaggle/input/.../chest_xray_pneumonia
+    LAYOUT=local
 
 Local smoke test (tiny fake images, no dataset, no pretrained download):
 
-    SMOKE=1 python train_classifier.py        (Windows: $env:SMOKE="1"; python train_classifier.py)
+    SMOKE=1 python train_classifier.py
 
 The test split is touched exactly once, after training and model selection.
 """
@@ -52,6 +60,9 @@ import pandas as pd
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
+
+# Updated from src/dataset.py in main(); this is the new default order.
+CLASSES = ["Normal", "Bacterial", "Viral"]
 
 # ======================= CONFIG (edit here) =======================
 MODELS = [m.strip() for m in os.environ.get(
@@ -72,8 +83,8 @@ TRAIN_FRACTION = float(os.environ.get("TRAIN_FRACTION", "1.0"))
 PATIENCE = int(os.environ.get("PATIENCE", "3"))
 IMG = int(os.environ.get("IMG", "224"))
 # checkpoint selection metric on the validation split:
-# "accuracy" (Phase 1 default), "macro_f1", or "normal_noncovid"
-# (lowest combined Normal -> Non-COVID + Non-COVID -> Normal error count).
+# "accuracy" (default), "macro_f1", or "normal_pneumonia"
+# (lowest combined Normal -> Bacterial/Viral + Bacterial/Viral -> Normal errors).
 SELECT_METRIC = os.environ.get("SELECT_METRIC", "accuracy").strip().lower()
 
 # fine-tuning mode: "none" (all weights), "head" (classifier only),
@@ -88,17 +99,25 @@ GRADUAL_STAGES = int(os.environ.get("GRADUAL_STAGES", "1"))     # how many stage
 UNFREEZE_LR_MULT = float(os.environ.get("UNFREEZE_LR_MULT", "0.1"))
 
 # model input: "full" (whole X-ray), "lung_masked" (outside the lungs set to black)
-# or "lung_crop" (cropped to the lung bounding box). The last two use the lung masks.
+# or "lung_crop" (cropped to the lung bounding box). The last two need lung masks,
+# which this dataset does not provide.
 INPUT_MODE = os.environ.get("INPUT_MODE", "full").strip().lower()
+
+# dataset wiring for the new Chest X-Ray Pneumonia folder layout
+DATASET = os.environ.get("DATASET", "chest_xray_pneumonia").strip()
+LAYOUT = os.environ.get("LAYOUT", "local").strip().lower()
+MANIFEST = os.environ.get("MANIFEST", "data/manifest_clean.csv")
+DATA_ROOT = os.environ.get("DATA_ROOT", "data/chest_xray_pneumonia")
 # ===================================================================
 
 
 # ---------------------------------------------------------------- smoke mode
 SMOKE = os.environ.get("SMOKE", "0") == "1"
-OUT = Path(os.environ.get("OUT_DIR", "outputs"))
+OUT = Path(os.environ.get("OUT_DIR", "outputs/transfer_pneumonia"))
 NUM_WORKERS = 0 if SMOKE else 4
 
 if SMOKE:  # tiny fake data + a small untrained model so the whole file can be tested locally
+    DATASET = "lung_seg"
     MODELS = [m.strip() for m in os.environ.get("SMOKE_MODELS", "resnet18").split(",")]
     SEEDS = [int(s) for s in os.environ.get("SMOKE_SEEDS", "0").split(",")]
     EPOCHS = int(os.environ.get("SMOKE_EPOCHS", "1"))
@@ -241,14 +260,20 @@ def evaluate(model, loader, crit):
     probs = torch.cat(probs).numpy()
     labels = torch.cat(labels).numpy()
     preds = probs.argmax(1)
-    normal_as_noncovid = int(((labels == 2) & (preds == 1)).sum())
-    noncovid_as_normal = int(((labels == 1) & (preds == 2)).sum())
+
+    # Normal vs. pneumonia (bacterial or viral) confusion, useful even in the
+    # three-class setting.
+    normal_idx = CLASSES.index("Normal")
+    true_normal = labels == normal_idx
+    pred_normal = preds == normal_idx
+    normal_as_pneumonia = int((true_normal & ~pred_normal).sum())
+    pneumonia_as_normal = int((~true_normal & pred_normal).sum())
 
     auc = float("nan")
     try:
         from sklearn.metrics import roc_auc_score
         auc = float(roc_auc_score(labels, probs, multi_class="ovr",
-                                  average="macro", labels=[0, 1, 2]))
+                                  average="macro", labels=list(range(len(CLASSES)))))
     except Exception:
         pass
     return {
@@ -256,9 +281,9 @@ def evaluate(model, loader, crit):
         "accuracy": float(accuracy_score(labels, preds)),
         "macro_f1": float(f1_score(labels, preds, average="macro", zero_division=0)),
         "macro_auc": auc,
-        "normal_as_noncovid": normal_as_noncovid,
-        "noncovid_as_normal": noncovid_as_normal,
-        "normal_noncovid_total": normal_as_noncovid + noncovid_as_normal,
+        "normal_as_pneumonia": normal_as_pneumonia,
+        "pneumonia_as_normal": pneumonia_as_normal,
+        "normal_pneumonia_total": normal_as_pneumonia + pneumonia_as_normal,
         "probs": probs,
         "labels": labels,
     }
@@ -267,12 +292,12 @@ def evaluate(model, loader, crit):
 def selection_score(val):
     """Validation score used to choose the checkpoint.
 
-    The default reproduces Phase 1 (validation accuracy). For the error-focused
-    fine-tuning sweep, set SELECT_METRIC=normal_noncovid so the lowest combined
-    Normal <-> Non-COVID error count wins, with accuracy as the tie-breaker.
+    The default is validation accuracy. For the error-focused sweep, set
+    SELECT_METRIC=normal_pneumonia so the lowest combined Normal <-> pneumonia
+    error count wins, with accuracy as the tie-breaker.
     """
-    if SELECT_METRIC == "normal_noncovid":
-        return (-val["normal_noncovid_total"], val["accuracy"])
+    if SELECT_METRIC in {"normal_pneumonia", "normal_noncovid"}:
+        return (-val["normal_pneumonia_total"], val["accuracy"])
     if SELECT_METRIC == "macro_f1":
         return (val["macro_f1"], val["accuracy"])
     return (val["accuracy"],)
@@ -302,7 +327,8 @@ def per_class_metrics(labels, probs):
     from sklearn.metrics import classification_report, confusion_matrix
 
     preds = probs.argmax(1)
-    report = classification_report(labels, preds, labels=[0, 1, 2],
+    class_ids = list(range(len(CLASSES)))
+    report = classification_report(labels, preds, labels=class_ids,
                                    target_names=CLASSES, output_dict=True,
                                    zero_division=0)
     per_class = {}
@@ -313,7 +339,7 @@ def per_class_metrics(labels, probs):
             "f1-score": float(report[c]["f1-score"]),
             "support": int(report[c]["support"]),
         }
-    cm = confusion_matrix(labels, preds, labels=[0, 1, 2])
+    cm = confusion_matrix(labels, preds, labels=class_ids)
     return per_class, cm
 
 
@@ -338,7 +364,7 @@ def train_one(model_name, seed, freeze_mode, manifest, root, layout):
     print(f"RUN {tag} | batch {batch} | train fraction {TRAIN_FRACTION} | select {SELECT_METRIC}")
     print("=" * 78)
 
-    kw = dict(manifest=manifest, root=root, dataset="lung_seg", layout=layout,
+    kw = dict(manifest=manifest, root=root, dataset=DATASET, layout=layout,
               img_size=IMG, use_clahe=USE_CLAHE, input_mode=INPUT_MODE)
     ds_tr = CXRDataset(split="train", train=True, **kw)
     ds_va = CXRDataset(split="val", train=False, **kw)
@@ -371,7 +397,7 @@ def train_one(model_name, seed, freeze_mode, manifest, root, layout):
     crit = nn.CrossEntropyLoss(label_smoothing=LABEL_SMOOTHING)
     scaler = torch.amp.GradScaler("cuda", enabled=dev.type == "cuda")
 
-    best_acc, best_nn, best_score, bad, history = 0.0, None, (-float("inf"), -float("inf")), 0, []
+    best_acc, best_np, best_score, bad, history = 0.0, None, (-float("inf"), -float("inf")), 0, []
     ckpt = OUT / f"best_{tag}.pt"
     t0 = time.time()
 
@@ -411,15 +437,15 @@ def train_one(model_name, seed, freeze_mode, manifest, root, layout):
                             train_loss=tl / tn, train_acc=tc / tn,
                             val_loss=val["loss"], val_acc=val["accuracy"],
                             val_f1=val["macro_f1"],
-                            val_normal_noncovid=val["normal_noncovid_total"]))
+                            val_normal_pneumonia=val["normal_pneumonia_total"]))
         print(f"ep {ep:02d} [{stage:5s}] | train loss {tl/tn:.3f} acc {tc/tn:.3f} | "
               f"val loss {val['loss']:.3f} acc {val['accuracy']:.3f} f1 {val['macro_f1']:.3f} "
-              f"nn {val['normal_noncovid_total']} | {(time.time()-t0)/60:.1f} min")
+              f"np {val['normal_pneumonia_total']} | {(time.time()-t0)/60:.1f} min")
 
         score = selection_score(val)
         if score > best_score:
             best_score, best_acc = score, val["accuracy"]
-            best_nn = val["normal_noncovid_total"]
+            best_np = val["normal_pneumonia_total"]
             bad = 0
             torch.save(model.state_dict(), ckpt)
         else:
@@ -444,9 +470,10 @@ def train_one(model_name, seed, freeze_mode, manifest, root, layout):
     print(classification_report(test["labels"], test["probs"].argmax(1),
                                 target_names=CLASSES, digits=4))
     print("confusion matrix (rows = true, cols = predicted):\n", cm)
-    print(f"Normal -> Non-COVID: {cm[2, 1]} | Non-COVID -> Normal: {cm[1, 2]} "
-          f"(total {cm[2, 1] + cm[1, 2]}, "
-          f"{(cm[2, 1] + cm[1, 2]) / len(test['labels']) * 100:.2f}% of test)")
+    print(f"Normal -> pneumonia: {test['normal_as_pneumonia']} | "
+          f"pneumonia -> Normal: {test['pneumonia_as_normal']} "
+          f"(total {test['normal_pneumonia_total']}, "
+          f"{test['normal_pneumonia_total'] / len(test['labels']) * 100:.2f}% of test)")
     print(f"inference: {infer_ms:.2f} ms/image | params {params_total / 1e6:.2f} M | "
           f"checkpoint {ckpt}")
 
@@ -457,7 +484,7 @@ def train_one(model_name, seed, freeze_mode, manifest, root, layout):
         "select_metric": SELECT_METRIC, "input_mode": INPUT_MODE,
         "train_images": len(ds_tr), "val_images": len(ds_va), "test_images": len(ds_te),
         "epochs_run": len(history), "best_val_acc": best_acc,
-        "best_val_normal_noncovid": best_nn,
+        "best_val_normal_pneumonia": best_np,
         "params_total": int(params_total), "params_trainable": int(params_trainable),
         "inference_ms_per_image": float(infer_ms),
         "test": {"accuracy": float(test["accuracy"]),
@@ -466,8 +493,8 @@ def train_one(model_name, seed, freeze_mode, manifest, root, layout):
                  "loss": float(test["loss"])},
         "per_class": per_class,
         "confusion_matrix": cm.tolist(),
-        "normal_as_noncovid": int(cm[2, 1]),
-        "noncovid_as_normal": int(cm[1, 2]),
+        "normal_as_pneumonia": int(test["normal_as_pneumonia"]),
+        "pneumonia_as_normal": int(test["pneumonia_as_normal"]),
         "checkpoint": str(ckpt),
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
@@ -487,14 +514,15 @@ def train_one(model_name, seed, freeze_mode, manifest, root, layout):
     ax[1].plot(h.epoch, h.train_acc, label="train")
     ax[1].plot(h.epoch, h.val_acc, label="val")
     ax[1].set_title("accuracy"); ax[1].legend()
-    ax[2].plot(h.epoch, h.val_normal_noncovid, marker="o")
-    ax[2].set_title("val Normal <-> Non-COVID errors")
+    ax[2].plot(h.epoch, h.val_normal_pneumonia, marker="o")
+    ax[2].set_title("val Normal <-> pneumonia errors")
     ax[2].set_xlabel("epoch")
     ax[3].imshow(cm, cmap="Blues")
-    ax[3].set_xticks(range(3)); ax[3].set_xticklabels(CLASSES, rotation=20)
-    ax[3].set_yticks(range(3)); ax[3].set_yticklabels(CLASSES)
-    for i in range(3):
-        for j in range(3):
+    n_cls = len(CLASSES)
+    ax[3].set_xticks(range(n_cls)); ax[3].set_xticklabels(CLASSES, rotation=20)
+    ax[3].set_yticks(range(n_cls)); ax[3].set_yticklabels(CLASSES)
+    for i in range(n_cls):
+        for j in range(n_cls):
             ax[3].text(j, i, cm[i, j], ha="center", va="center")
     ax[3].set_title("confusion matrix (test)")
     fig.suptitle(tag, fontsize=10)
@@ -516,6 +544,10 @@ def _mean_std(series):
     return m, s
 
 
+def _slug(name: str) -> str:
+    return name.lower().replace(" ", "_").replace("-", "_")
+
+
 def aggregate_results(out_dir):
     """Collect all results_*.json files and write the run table + mean/std table."""
     rows = []
@@ -527,7 +559,7 @@ def aggregate_results(out_dir):
         except Exception:
             continue
         pc = r["per_class"]
-        rows.append({
+        row = {
             "model": r["model"], "seed": r["seed"], "freeze_mode": r["freeze_mode"],
             "select_metric": r.get("select_metric", "accuracy"),
             "input_mode": r.get("input_mode", "full"),
@@ -537,22 +569,27 @@ def aggregate_results(out_dir):
             "accuracy": r["test"]["accuracy"], "macro_f1": r["test"]["macro_f1"],
             "macro_auc": r["test"]["macro_auc"],
             "infer_ms_img": r["inference_ms_per_image"],
-            "f1_covid": pc["COVID-19"]["f1-score"],
-            "f1_noncovid": pc["Non-COVID"]["f1-score"],
-            "f1_normal": pc["Normal"]["f1-score"],
-            "recall_covid": pc["COVID-19"]["recall"],
-            "recall_noncovid": pc["Non-COVID"]["recall"],
-            "recall_normal": pc["Normal"]["recall"],
-            "normal_as_noncovid": r["normal_as_noncovid"],
-            "noncovid_as_normal": r["noncovid_as_normal"],
             "checkpoint": r["checkpoint"],
-        })
+        }
+        for c in CLASSES:
+            if c in pc:
+                row[f"f1_{_slug(c)}"] = pc[c]["f1-score"]
+                row[f"recall_{_slug(c)}"] = pc[c]["recall"]
+        row["normal_as_pneumonia"] = r.get("normal_as_pneumonia", r.get("normal_as_noncovid", 0))
+        row["pneumonia_as_normal"] = r.get("pneumonia_as_normal", r.get("noncovid_as_normal", 0))
+        rows.append(row)
     if not rows:
         print("no result JSON files found, nothing to aggregate")
         return
 
     runs = pd.DataFrame(rows).sort_values(["model", "input_mode", "freeze_mode", "select_metric", "seed"])
     runs.to_csv(Path(out_dir) / "results_classifiers_runs.csv", index=False)
+
+    per_class_cols = []
+    for c in CLASSES:
+        per_class_cols += [f"f1_{_slug(c)}", f"recall_{_slug(c)}"]
+    metric_cols = ["accuracy", "macro_f1", "macro_auc", "infer_ms_img"] + per_class_cols + \
+                  ["normal_as_pneumonia", "pneumonia_as_normal"]
 
     agg_rows = []
     for keys, g in runs.groupby(
@@ -563,17 +600,15 @@ def aggregate_results(out_dir):
                "clahe": bool(clahe), "train_fraction": frac, "n_seeds": len(g),
                "train_images": int(g["train_images"].iloc[0]),
                "params_M": float(g["params_M"].iloc[0])}
-        for col in ["accuracy", "macro_f1", "macro_auc", "infer_ms_img",
-                    "f1_covid", "f1_noncovid", "f1_normal",
-                    "recall_covid", "recall_noncovid", "recall_normal",
-                    "normal_as_noncovid", "noncovid_as_normal"]:
+        for col in metric_cols:
+            if col not in g.columns:
+                continue
             m, s = _mean_std(g[col])
             row[f"{col}_mean"] = m
             row[f"{col}_std"] = s
-        # combined Normal <-> Non-COVID error count: the focus of the fine-tuning runs
-        total_mean, total_std = _mean_std(g["normal_as_noncovid"] + g["noncovid_as_normal"])
-        row["normal_noncovid_total_mean"] = total_mean
-        row["normal_noncovid_total_std"] = total_std
+        total_mean, total_std = _mean_std(g["normal_as_pneumonia"] + g["pneumonia_as_normal"])
+        row["normal_pneumonia_total_mean"] = total_mean
+        row["normal_pneumonia_total_std"] = total_std
         agg_rows.append(row)
 
     agg = pd.DataFrame(agg_rows).sort_values(["model", "input_mode", "freeze_mode", "select_metric"])
@@ -587,72 +622,92 @@ def aggregate_results(out_dir):
                     "acc", "acc_std", "f1", "f1_std", "auc", "auc_std", "ms/img"]
     print(show.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
 
-    # The fine-tuning experiment is judged by the Normal <-> Non-COVID errors,
-    # not by accuracy alone. Show both error directions and their sum.
-    print("\n================ NORMAL <-> NON-COVID FOCUS ================")
-    focus = agg[["model", "input_mode", "freeze_mode", "select_metric", "n_seeds",
-                 "accuracy_mean", "macro_f1_mean",
-                 "recall_noncovid_mean", "recall_normal_mean",
-                 "normal_as_noncovid_mean", "noncovid_as_normal_mean",
-                 "normal_noncovid_total_mean"]].copy()
-    focus = focus.sort_values(["model", "input_mode", "select_metric", "normal_noncovid_total_mean"])
-    focus.columns = ["model", "input", "mode", "select", "seeds", "acc", "f1",
-                     "recall_noncovid", "recall_normal",
-                     "normal->noncovid", "noncovid->normal", "total"]
+    print("\n================ NORMAL <-> PNEUMONIA FOCUS ================")
+    recall_cols = [f"recall_{_slug(c)}_mean" for c in CLASSES]
+    focus_cols = (["model", "input_mode", "freeze_mode", "select_metric", "n_seeds",
+                   "accuracy_mean", "macro_f1_mean"] + recall_cols +
+                  ["normal_as_pneumonia_mean", "pneumonia_as_normal_mean",
+                   "normal_pneumonia_total_mean"])
+    focus = agg[[c for c in focus_cols if c in agg.columns]].copy()
+    focus = focus.sort_values(["model", "input_mode", "select_metric", "normal_pneumonia_total_mean"])
+    focus.columns = (["model", "input", "mode", "select", "seeds", "acc", "f1"] +
+                     [f"recall_{c}" for c in CLASSES] +
+                     ["normal->pneumonia", "pneumonia->normal", "total"])
     print(focus.to_string(index=False, float_format=lambda v: f"{v:.4f}"))
 
     for (model, select_metric, input_mode), g in agg.groupby(["model", "select_metric", "input_mode"]):
-        g = g.sort_values("normal_noncovid_total_mean")
+        g = g.sort_values("normal_pneumonia_total_mean")
         best = g.iloc[0]
-        print(f"\n{model} [{select_metric}, input {input_mode}]: lowest Normal<->Non-COVID error count -> "
-              f"{best.freeze_mode} ({best.normal_noncovid_total_mean:.1f} errors, "
+        print(f"\n{model} [{select_metric}, input {input_mode}]: lowest Normal<->pneumonia error count -> "
+              f"{best.freeze_mode} ({best.normal_pneumonia_total_mean:.1f} errors, "
               f"acc {best.accuracy_mean:.4f})")
         base = g[g.freeze_mode == "none"]
         if len(base) and best.freeze_mode != "none":
-            delta = best.normal_noncovid_total_mean - base.iloc[0].normal_noncovid_total_mean
+            delta = best.normal_pneumonia_total_mean - base.iloc[0].normal_pneumonia_total_mean
             print(f"  change vs full fine-tuning: {delta:+.1f} errors")
     print(f"\nsaved {Path(out_dir) / 'results_classifiers.csv'}")
 
 
 # ------------------------------------------------------------- main
+def load_dataset_module():
+    """Import CXRDataset/CLASSES from either the repo root or src/."""
+    global CLASSES, CXRDataset
+
+    repo = Path(__file__).resolve().parent
+    for path in (repo, repo / "src"):
+        if str(path) not in sys.path:
+            sys.path.insert(0, str(path))
+
+    try:
+        from dataset import CLASSES as _CLASSES, CXRDataset as _CXRDataset
+    except ImportError:
+        from src.dataset import CLASSES as _CLASSES, CXRDataset as _CXRDataset
+
+    CLASSES = _CLASSES
+    CXRDataset = _CXRDataset
+
+
 def main():
-    global CXRDataset, dev
+    global CXRDataset, CLASSES, dev
     OUT.mkdir(parents=True, exist_ok=True)
     print("outputs  :", OUT.resolve())
 
     # Rebuild the summary table from JSON files already in OUT (no training).
     if os.environ.get("AGGREGATE_ONLY", "0") == "1":
+        load_dataset_module()
         aggregate_results(OUT)
         return
 
     bad_modes = [m for m in FREEZE_MODES if m not in {"none", "head", "gradual"}]
     if bad_modes:
         raise ValueError(f"FREEZE_MODES must be none/head/gradual, got {bad_modes!r}")
-    if SELECT_METRIC not in {"accuracy", "macro_f1", "normal_noncovid"}:
-        raise ValueError("SELECT_METRIC must be accuracy, macro_f1 or normal_noncovid, "
+    if SELECT_METRIC not in {"accuracy", "macro_f1", "normal_pneumonia", "normal_noncovid"}:
+        raise ValueError("SELECT_METRIC must be accuracy, macro_f1 or normal_pneumonia, "
                          f"got {SELECT_METRIC!r}")
 
     if INPUT_MODE not in {"full", "lung_masked", "lung_crop"}:
         raise ValueError(f"INPUT_MODE must be full, lung_masked or lung_crop, got {INPUT_MODE!r}")
+    if DATASET == "chest_xray_pneumonia" and INPUT_MODE != "full":
+        raise ValueError("The Chest X-Ray Pneumonia dataset has no lung masks; "
+                         "use INPUT_MODE=full.")
 
     if SMOKE:
         manifest, root = make_fake_data()
         layout = "local"
         print(f"SMOKE test | fake data {root} | outputs {OUT}")
     else:
-        code_dir = find_file("dataset.py")
-        sys.path.insert(0, code_dir)
-        manifest = os.path.join(find_file("manifest_clean.csv"), "manifest_clean.csv")
-        root = find_dataset_root()
-        layout = "kaggle"
-        print("code dir :", code_dir)
+        manifest = str(Path(MANIFEST).expanduser().resolve())
+        root = str(Path(DATA_ROOT).expanduser().resolve())
+        layout = LAYOUT
+        if not Path(manifest).is_file():
+            raise FileNotFoundError(f"Manifest not found: {manifest}. Run create_manifest.py first.")
+        if not Path(root).is_dir():
+            raise FileNotFoundError(f"Dataset folder not found: {root}")
         print("manifest :", manifest)
         print("data root:", root)
+        print("dataset  :", DATASET, "| layout:", layout)
 
-    from dataset import CLASSES as _CLASSES, CXRDataset as _CXRDataset
-    global CLASSES
-    CLASSES = _CLASSES
-    CXRDataset = _CXRDataset
+    load_dataset_module()
 
     dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print("device   :", dev, torch.cuda.get_device_name(0) if dev.type == "cuda" else "(CPU)")

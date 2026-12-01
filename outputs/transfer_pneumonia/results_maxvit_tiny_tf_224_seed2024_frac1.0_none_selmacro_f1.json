@@ -1,0 +1,68 @@
+{
+  "model": "maxvit_tiny_tf_224",
+  "seed": 2024,
+  "tag": "maxvit_tiny_tf_224_seed2024_frac1.0_none_selmacro_f1",
+  "freeze_mode": "none",
+  "clahe": false,
+  "train_fraction": 1.0,
+  "batch": 32,
+  "lr": 0.0001,
+  "select_metric": "macro_f1",
+  "input_mode": "full",
+  "train_images": 3592,
+  "val_images": 779,
+  "test_images": 845,
+  "epochs_run": 10,
+  "best_val_acc": 0.8369704749679076,
+  "best_val_normal_pneumonia": 12,
+  "params_total": 30405067,
+  "params_trainable": 30405067,
+  "inference_ms_per_image": 8.11487910312536,
+  "test": {
+    "accuracy": 0.8355029585798817,
+    "macro_f1": 0.8321673343794028,
+    "macro_auc": 0.9313826446383905,
+    "loss": 0.5904435679757384
+  },
+  "per_class": {
+    "Normal": {
+      "precision": 0.9292929292929293,
+      "recall": 0.9945945945945946,
+      "f1-score": 0.9608355091383812,
+      "support": 185
+    },
+    "Bacterial": {
+      "precision": 0.8715596330275229,
+      "recall": 0.8351648351648352,
+      "f1-score": 0.8529741863075196,
+      "support": 455
+    },
+    "Viral": {
+      "precision": 0.6729857819905213,
+      "recall": 0.6926829268292682,
+      "f1-score": 0.6826923076923077,
+      "support": 205
+    }
+  },
+  "confusion_matrix": [
+    [
+      184,
+      0,
+      1
+    ],
+    [
+      7,
+      380,
+      68
+    ],
+    [
+      7,
+      56,
+      142
+    ]
+  ],
+  "normal_as_pneumonia": 1,
+  "pneumonia_as_normal": 14,
+  "checkpoint": "/kaggle/working/outputs/transfer_pneumonia/best_maxvit_tiny_tf_224_seed2024_frac1.0_none_selmacro_f1.pt",
+  "timestamp": "2026-11-29 13:26:20"
+}

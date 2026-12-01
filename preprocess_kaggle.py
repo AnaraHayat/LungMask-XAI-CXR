@@ -1,11 +1,16 @@
-"""Verify the on-the-fly preprocessing on the Kaggle copy of COVID-QU-Ex.
+"""Verify the on-the-fly preprocessing on a local or Kaggle copy.
 
 The training script applies preprocessing while it reads each image:
 optional CLAHE, grayscale -> RGB, resize to 224, train-only augmentation,
 then ImageNet normalization. Nothing is written to disk except the example
-figure below, so the original Kaggle dataset is never modified.
+figure below, so the dataset is never modified.
 
-Run on Kaggle:
+Local run:
+    python preprocess_kaggle.py
+
+Kaggle run:
+    MANIFEST=/kaggle/input/.../manifest_clean.csv
+    DATA_ROOT=/kaggle/input/.../chest_xray_pneumonia
     %run /kaggle/input/<code-dataset>/preprocess_kaggle.py
 
 Output:
@@ -46,21 +51,33 @@ def find_dataset_root(base=None, max_depth=6):
 
 
 def main():
-    code_dir = find_file("dataset.py")
-    if code_dir not in sys.path:
-        sys.path.insert(0, code_dir)
-    from dataset import CLASSES, CXRDataset, denorm
+    repo = Path(__file__).resolve().parent
+    for path in (repo, repo / "src"):
+        if str(path) not in sys.path:
+            sys.path.insert(0, str(path))
+    try:
+        from dataset import CLASSES, CXRDataset, denorm
+    except ImportError:
+        from src.dataset import CLASSES, CXRDataset, denorm
 
-    manifest = os.path.join(find_file("manifest_clean.csv"), "manifest_clean.csv")
-    root = find_dataset_root()
+    manifest = Path(os.environ.get("MANIFEST", "data/manifest_clean.csv"))
+    root = Path(os.environ.get("DATA_ROOT", "data/chest_xray_pneumonia"))
+    dataset = os.environ.get("DATASET", "chest_xray_pneumonia")
+    layout = os.environ.get("LAYOUT", "local")
     out = Path(os.environ.get("OUT_DIR", "outputs"))
     out.mkdir(parents=True, exist_ok=True)
 
+    if not manifest.is_file():
+        raise FileNotFoundError(f"Manifest not found: {manifest}")
+    if not root.is_dir():
+        raise FileNotFoundError(f"Dataset folder not found: {root}")
+
     print("manifest :", manifest)
     print("data root:", root)
+    print("dataset  :", dataset, "| layout:", layout)
 
-    kw = dict(manifest=manifest, root=root, dataset="lung_seg",
-              layout="kaggle", img_size=224)
+    kw = dict(manifest=manifest, root=root, dataset=dataset,
+              layout=layout, img_size=224)
     for split in ["train", "val", "test"]:
         ds = CXRDataset(split=split, train=False, **kw)
         print(f"{split:5s}: {len(ds)} images")

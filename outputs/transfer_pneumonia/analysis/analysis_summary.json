@@ -1,0 +1,69 @@
+{
+  "best_model": "convnextv2_tiny",
+  "best_model_display": "ConvNeXtV2-Tiny",
+  "n_runs": 12,
+  "seeds": [
+    42,
+    123,
+    2024
+  ],
+  "test_images": 845,
+  "best_model_metrics": {
+    "accuracy": "0.8339 \u00b1 0.0060",
+    "macro_f1": "0.8309 \u00b1 0.0093",
+    "macro_auc": "0.9320 \u00b1 0.0043"
+  },
+  "primary_ranking_by_macro_f1": [
+    {
+      "model": "ConvNeXtV2-Tiny",
+      "macro_f1": "0.8309 \u00b1 0.0093"
+    },
+    {
+      "model": "MaxViT-Tiny",
+      "macro_f1": "0.8305 \u00b1 0.0015"
+    },
+    {
+      "model": "DeiT III-Small",
+      "macro_f1": "0.8214 \u00b1 0.0054"
+    },
+    {
+      "model": "MobileNetV4-Conv-Small",
+      "macro_f1": "0.7752 \u00b1 0.0100"
+    }
+  ],
+  "pseudo_mask_xai": {
+    "n_images": 9,
+    "accuracy_on_sample": 0.6667,
+    "by_predicted_class": {
+      "Normal": {
+        "mean": 0.7773,
+        "std": 0.1517,
+        "n": 5
+      },
+      "Bacterial": {
+        "mean": 0.6526,
+        "std": 0.143,
+        "n": 2
+      },
+      "Viral": {
+        "mean": 0.5537,
+        "std": 0.0759,
+        "n": 2
+      }
+    },
+    "by_correctness": {
+      "incorrect": {
+        "mean": 0.7412,
+        "std": 0.1195,
+        "n": 3
+      },
+      "correct": {
+        "mean": 0.6793,
+        "std": 0.1785,
+        "n": 6
+      }
+    },
+    "mask_method": "CLAHE + Otsu threshold + largest contour",
+    "note": "Pseudo-masks, not ground-truth lung annotations; exploratory only."
+  }
+}
