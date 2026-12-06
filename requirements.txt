@@ -11,3 +11,4 @@ tqdm
 Pillow
 grad-cam
 streamlit
+reportlab

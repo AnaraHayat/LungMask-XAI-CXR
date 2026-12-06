@@ -131,6 +131,8 @@ outputs/pseudo_mask_xai/
 
 ```text
 LungMask-XAI-CXR/
+├── .streamlit/
+│   └── config.toml
 ├── data/
 │   ├── manifest_pneumonia_split.csv
 │   └── split_pneumonia.csv                 # source split for the manifest
@@ -155,10 +157,75 @@ LungMask-XAI-CXR/
 ├── preprocess_kaggle.py
 ├── convert_split_to_manifest.py
 ├── analyze_3seed_results.py
-└── analyze_pseudo_mask_xai.py
+├── analyze_pseudo_mask_xai.py
+├── xai_inference.py
+├── pdf_report.py
+├── app_xai.py
+└── models/
+    └── README.md
 ```
 
-## 7. Reproducibility
+## 7. ExplainCXR app
+
+ExplainCXR is the Streamlit interface for single-image prediction and
+explanation. It lets you upload a chest X-ray and get:
+
+- the predicted class and probabilities for Normal, Bacterial, and Viral;
+- a Grad-CAM overlay for the predicted class;
+- an automatic pseudo-lung mask;
+- the inside-lung attention fraction `E_in`;
+- a plain-language explanation of the result;
+- a downloadable PDF report with the image, heatmap, mask, probabilities, and
+  explanation text.
+
+Run it from the project folder:
+
+```powershell
+streamlit run app_xai.py
+```
+
+Then open the local URL shown in the terminal, usually:
+
+```text
+http://localhost:8501
+```
+
+### Add model checkpoints
+
+The app loads checkpoints from the `models/` folder and hides any model whose
+checkpoint is missing. The default is ConvNeXtV2-Tiny. Add one or more files:
+
+```text
+models/
+├── best_convnextv2_tiny.pt
+├── best_maxvit_tiny_tf_224.pt
+├── best_deit3_small_patch16_224.pt
+└── best_mobilenetv4_conv_small.pt
+```
+
+Filenames only need to contain the model name; see `models/README.md`. Checkpoints
+are not stored in this repository because model weights are excluded. If you
+trained in Kaggle, download the `best_*.pt` files from
+`/kaggle/working/outputs/transfer_pneumonia/`.
+
+The model dropdown shows the expected performance and inference time. The app
+uses the same grayscale conversion, 224 × 224 resize, and ImageNet normalization
+as training. It rejects non-image files and images smaller than 128 × 128 px.
+
+There is also a command-line mode:
+
+```powershell
+python xai_inference.py `
+  --image path\to\xray.jpg `
+  --checkpoint path\to\best_convnextv2_tiny.pt `
+  --architecture convnextv2_tiny `
+  --out outputs\xai_single.png
+```
+
+The explanation is exploratory. The pseudo-mask is generated with
+CLAHE + Otsu + largest contour and is **not** an expert lung annotation.
+
+## 8. Reproducibility
 
 The full three-seed training run is configured in:
 
@@ -184,7 +251,7 @@ data/manifest_pneumonia_split.csv
 
 The primary run requires a GPU. The local machine used for development had no CUDA device, so training was run on Kaggle.
 
-## 8. Regenerating the analysis
+## 9. Regenerating the analysis
 
 After the Kaggle results are downloaded into `outputs/transfer_pneumonia/`:
 
@@ -200,7 +267,7 @@ outputs/transfer_pneumonia/analysis/
 outputs/pseudo_mask_xai/
 ```
 
-## 9. Limitations
+## 10. Limitations
 
 1. **Internal test set only.** The classification results are not external validation.
 2. **Image-level labels.** Labels were used as provided; no independent radiological adjudication was performed.
@@ -210,16 +277,17 @@ outputs/pseudo_mask_xai/
 6. **No calibration or clinical-utility analysis.**
 7. **Three seeds only.** Seed variability is descriptive; it is not sufficient for strong inferential claims.
 
-## 10. Data and code availability
+## 11. Data and code availability
 
 The chest radiograph dataset is publicly available through Kaggle. Raw images, preprocessed copies, and model weights are not redistributed in this repository. The manifest, split file, training/evaluation code, paper drafts, and result tables/figures are included.
 
-## 11. Status
+## 12. Status
 
 - [x] Leakage-safe manifest and split
 - [x] Primary 3-seed training and internal evaluation
 - [x] Paper-ready results tables and figures
 - [x] Exploratory pseudo-mask XAI
+- [x] ExplainCXR Streamlit app with Grad-CAM, pseudo-mask, and PDF report
 - [ ] Full manuscript (Introduction, Related Work, Discussion, Conclusion, Abstract)
 - [ ] External validation of classification performance
 - [ ] Expert-annotated lung masks for definitive XAI evaluation
