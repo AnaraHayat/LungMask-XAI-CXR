@@ -1,7 +1,8 @@
 # Model checkpoints
 
 ExplainCXR looks for trained checkpoints in this folder. Model weights are not
-committed to the repository. Add at least one of these files:
+committed to the repository. Add one or more individual checkpoints, or all
+three ensemble members:
 
 ```text
 models/
@@ -20,10 +21,25 @@ best_convnextv2_tiny_seed42.pt
 convnextv2_tiny_seed42_frac1.0_none_selmacro_f1.pt
 ```
 
-The app hides any model whose checkpoint is missing. The default is
-ConvNeXtV2-Tiny, which had the best mean macro-F1 in the three-seed study.
+## Ensemble
 
-You can download a checkpoint from the Kaggle training notebook:
+The app offers an **ensemble** option when all three of these are present:
+
+- ConvNeXtV2-Tiny
+- MaxViT-Tiny
+- DeiT III-Small
+
+The ensemble averages the class probabilities of the three checkpoints, with
+horizontal-flip averaging at test time. It needs one checkpoint per architecture;
+extra seeds are not averaged by the app. Use `ensemble_inference.py` with repeated
+`--checkpoint KEY=PATH` arguments if the files are outside this folder or if you
+want to choose a particular seed for each member.
+
+The app hides any model whose checkpoint is missing. The default is the ensemble
+when all three members are available; otherwise it falls back to ConvNeXtV2-Tiny,
+which had the best mean macro-F1 in the three-seed study.
+
+You can download checkpoints from the Kaggle training notebook:
 
 ```text
 /kaggle/working/outputs/transfer_pneumonia/best_*.pt

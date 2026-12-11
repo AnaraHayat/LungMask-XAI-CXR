@@ -88,6 +88,10 @@ Per-class F1 for ConvNeXtV2-Tiny:
 
 The main error mode is **Bacterial ↔ Viral confusion**, not Normal ↔ Pneumonia confusion.
 
+### Exploratory ensemble
+
+A three-model ensemble was also evaluated: **ConvNeXtV2-Tiny + MaxViT-Tiny + DeiT III-Small**. It averages the class probabilities of the three models, with horizontal-flip averaging at test time. On the internal test set the exploratory ensemble reached **0.8414 accuracy** and **0.8451 macro-F1**. These values come from the exploratory checkpoints and are reported separately from the primary three-seed means above. The ensemble covers 3 of the 4 architecture families and is not part of the main four-architecture comparison.
+
 Full tables and figures:
 
 ```text
@@ -151,37 +155,48 @@ LungMask-XAI-CXR/
 │   ├── methodology.md
 │   └── results.md
 ├── src/
-│   └── dataset.py
+│   ├── dataset.py
+│   ├── ensemble.py                  # probability-averaging ensemble inference
+│   ├── inference.py
+│   └── report_pdf.py
 ├── train_classifier.py
 ├── verify_manifest.py
 ├── preprocess_kaggle.py
 ├── convert_split_to_manifest.py
 ├── analyze_3seed_results.py
 ├── analyze_pseudo_mask_xai.py
-├── xai_inference.py
-├── pdf_report.py
-├── app_xai.py
+├── app.py
+├── ensemble_inference.py            # command-line ensemble helper
+├── xai_inference.py                 # optional command-line XAI helper
+├── check_models.py                  # checkpoint/accuracy check
+├── check_app.py                     # app-pipeline accuracy check
+├── diagnose.py                      # training-vs-app preprocessing check
 └── models/
-    └── README.md
+    ├── README.md
+    └── PUT_CHECKPOINTS_HERE.txt
 ```
 
 ## 7. ExplainCXR app
 
-ExplainCXR is the Streamlit interface for single-image prediction and
-explanation. It lets you upload a chest X-ray and get:
+ExplainCXR is the Streamlit interface for single-image classification. It lets
+you upload a chest X-ray and get:
 
 - the predicted class and probabilities for Normal, Bacterial, and Viral;
-- a Grad-CAM overlay for the predicted class;
-- an automatic pseudo-lung mask;
-- the inside-lung attention fraction `E_in`;
 - a plain-language explanation of the result;
-- a downloadable PDF report with the image, heatmap, mask, probabilities, and
-  explanation text.
+- a downloadable PDF report with the image, probabilities, and explanation text.
+
+When all three member checkpoints are present, the model dropdown also offers an
+**ensemble** option. The ensemble averages the class probabilities of
+ConvNeXtV2-Tiny, MaxViT-Tiny and DeiT III-Small, with horizontal-flip averaging
+at test time. The exploratory ensemble reached **0.8414 accuracy** and
+**0.8451 macro-F1** in the paper. The app does not show Grad-CAM or lung-mask
+views in this version; the exploratory XAI code remains available as a separate
+command-line helper.
 
 Run it from the project folder:
 
 ```powershell
-streamlit run app_xai.py
+streamlit run app.py
 ```
 
 Then open the local URL shown in the terminal, usually:
@@ -193,7 +208,8 @@ http://localhost:8501
 ### Add model checkpoints
 
 The app loads checkpoints from the `models/` folder and hides any model whose
-checkpoint is missing. The default is ConvNeXtV2-Tiny. Add one or more files:
+checkpoint is missing. Add one or more individual checkpoints, or all three
+ensemble members:
 
 ```text
 models/
@@ -203,16 +219,33 @@ models/
 └── best_mobilenetv4_conv_small.pt
 ```
 
-Filenames only need to contain the model name; see `models/README.md`. Checkpoints
-are not stored in this repository because model weights are excluded. If you
-trained in Kaggle, download the `best_*.pt` files from
-`/kaggle/working/outputs/transfer_pneumonia/`.
+The ensemble option appears only when ConvNeXtV2-Tiny, MaxViT-Tiny and DeiT
+III-Small are all present. The app defaults to the ensemble when it is available,
+otherwise to ConvNeXtV2-Tiny. Filenames only need to contain the model name; see
+`models/README.md`. Checkpoints are not stored in this repository because model
+weights are excluded. If you trained in Kaggle, download the `best_*.pt` files
+from `/kaggle/working/outputs/transfer_pneumonia/`.
 
-The model dropdown shows the expected performance and inference time. The app
-uses the same grayscale conversion, 224 × 224 resize, and ImageNet normalization
-as training. It rejects non-image files and images smaller than 128 × 128 px.
+The model dropdown shows the expected performance. The app uses the same
+grayscale conversion, 224 × 224 resize, and ImageNet normalization as training.
+It rejects non-image files and images smaller than 100 × 100 px.
 
-There is also a command-line mode:
+There is also an ensemble command-line mode:
+
+```powershell
+python ensemble_inference.py --image path\to\xray.jpg
+```
+
+Use explicit checkpoints when the files are outside `models/`:
+
+```powershell
+python ensemble_inference.py --image path\to\xray.jpg `
+  --checkpoint convnextv2_tiny=path\to\convnextv2.pt `
+  --checkpoint maxvit_tiny_tf_224=path\to\maxvit.pt `
+  --checkpoint deit3_small_patch16_224=path\to\deit.pt
+```
+
+The XAI research helper remains separate:
 
 ```powershell
 python xai_inference.py `
@@ -222,8 +255,18 @@ python xai_inference.py `
   --out outputs\xai_single.png
 ```
 
-The explanation is exploratory. The pseudo-mask is generated with
-CLAHE + Otsu + largest contour and is **not** an expert lung annotation.
+The explanation is exploratory. The XAI helper's pseudo-mask is generated with
+CLAHE + Otsu + the largest contours and is **not** an expert lung annotation.
+
+### Development checks
+
+With local checkpoints and the dataset present:
+
+```powershell
+python check_models.py   # list detected checkpoints and sample accuracy
+python check_app.py      # compare the app pipeline with the paper accuracy
+python diagnose.py       # compare training and app preprocessing
+```
 
 ## 8. Reproducibility
 
@@ -287,7 +330,9 @@ The chest radiograph dataset is publicly available through Kaggle. Raw images, p
 - [x] Primary 3-seed training and internal evaluation
 - [x] Paper-ready results tables and figures
 - [x] Exploratory pseudo-mask XAI
-- [x] ExplainCXR Streamlit app with Grad-CAM, pseudo-mask, and PDF report
+- [x] Ensemble inference code (ConvNeXtV2-Tiny + MaxViT-Tiny + DeiT III-Small)
+- [x] ExplainCXR Streamlit classification app with PDF report
+- [ ] XAI views inside the app (separate research code exists)
 - [ ] Full manuscript (Introduction, Related Work, Discussion, Conclusion, Abstract)
 - [ ] External validation of classification performance
 - [ ] Expert-annotated lung masks for definitive XAI evaluation

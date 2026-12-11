@@ -4,8 +4,17 @@ venv/
 
 # python
 __pycache__/
-*.pyc
+*.py[cod]
 .ipynb_checkpoints/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# research paper documents (Word/PDF); keep the Markdown drafts
+*.doc
+*.docx
+*.pdf
+paper_text.txt
 
 # editor
 .vscode/

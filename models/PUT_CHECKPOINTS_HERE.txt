@@ -1,0 +1,1 @@
+Put your trained .pt checkpoints here (see README). The ensemble needs ConvNeXtV2-Tiny, MaxViT-Tiny and DeiT III-Small.
